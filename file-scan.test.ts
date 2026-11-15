@@ -99,3 +99,12 @@ describe("scanRoot", () => {
     expect(await scanRoot(path.join(root, "nope"), {})).toEqual({files: [], truncated: false});
   });
 });
+
+describe("scanRoot on a symlinked root", () => {
+  it("scans a project directory that is itself a symlink", async () => {
+    touch("real/a.ts");
+    const link = path.join(root, "link-root");
+    fs.symlinkSync(path.join(root, "real"), link);
+    expect(await scanRoot(link, {})).toEqual({files: ["a.ts"], truncated: false});
+  });
+});

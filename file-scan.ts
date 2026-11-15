@@ -34,9 +34,10 @@ function usablePriorityDir(root: string, dir: string): boolean {
   return !rel.split(path.sep).some(part => IGNORED_DIRS.has(part));
 }
 
-async function isRealDir(dir: string): Promise<boolean> {
+// lstat for priority dirs (a symlink is never followed); stat for the root, which the user chose
+async function isDir(dir: string, followLink: boolean): Promise<boolean> {
   try {
-    return (await fs.promises.lstat(dir)).isDirectory();
+    return (await (followLink ? fs.promises.stat(dir) : fs.promises.lstat(dir))).isDirectory();
   } catch {
     return false;
   }
@@ -92,9 +93,9 @@ export async function scanRoot(root: string, opts: ScanOptions): Promise<ScanRes
 
   for (const dir of opts.priorityDirs ?? []) {
     if (truncated) break;
-    if (usablePriorityDir(root, dir) && await isRealDir(dir)) await walk(path.resolve(dir));
+    if (usablePriorityDir(root, dir) && await isDir(dir, false)) await walk(path.resolve(dir));
   }
-  if (!truncated && await isRealDir(root)) await walk(path.resolve(root));
+  if (!truncated && await isDir(root, true)) await walk(path.resolve(root));
   flush();
   return {files, truncated};
 }

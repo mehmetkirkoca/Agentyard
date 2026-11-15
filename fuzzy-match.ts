@@ -49,3 +49,17 @@ export function rankFiles(query: string, files: QuickOpenFile[], recentKeys: str
     || a.file.rel.localeCompare(b.file.rel));
   return scored.slice(0, limit).map(s => s.file);
 }
+
+/** first, then the files of rest not already in it; keyed lookup so 20,000-file lists stay fast */
+export function mergeFiles(first: QuickOpenFile[], rest: QuickOpenFile[]): QuickOpenFile[] {
+  const seen = new Set(first.map(fileKey));
+  const merged = [...first];
+  for (const file of rest) {
+    const key = fileKey(file);
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(file);
+    }
+  }
+  return merged;
+}

@@ -4,7 +4,7 @@ import {buildPathPaste} from "./attach-paste";
 import {pasteFromClipboard, sanitizePaste} from "./clipboard-paste";
 import {escapeHtml} from "./html-utils";
 import {Note, noteTitle} from "./notes-model";
-import {fileKey, rankFiles} from "./fuzzy-match";
+import {fileKey, mergeFiles, rankFiles} from "./fuzzy-match";
 import {mcpServerDetailsHtml} from "./mcp-utils";
 import {findImageTags, PastedImage} from "./transcript-images";
 import {FileView, PersistedSession, Project, QuickOpenFile, SessionConfig, SessionRuntime, SessionStatus, SessionType} from "./types";
@@ -1152,6 +1152,8 @@ window.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyN") {
     e.preventDefault();
     e.stopPropagation();
+    // Quick Open's overlay comes later in the DOM, so notes would open under it
+    if (document.getElementById("quick-open-modal")?.classList.contains("hidden") === false) return;
     void (isNotesOpen() ? closeNotes() : openNotes());
   } else if (e.key === "Escape" && isNotesOpen()) {
     e.preventDefault();
@@ -1247,7 +1249,7 @@ async function openQuickOpen() {
     if (quickOpenProjectId !== projectId) return;
     quickOpenRecent = recent;
     // Files streamed in while the call was in flight are kept
-    if (listed.files.length > 0) setQuickOpenFiles([...listed.files, ...quickOpenFiles.filter(f => !listed.files.some(l => fileKey(l) === fileKey(f)))]);
+    if (listed.files.length > 0) setQuickOpenFiles(mergeFiles(listed.files, quickOpenFiles));
     quickOpenTruncated = listed.truncated;
     quickOpenScanning = listed.scanning;
   } catch (error) {
@@ -1317,8 +1319,7 @@ window.agentyard.on("quick-open-files-updated", (projectId: string, payload: {ad
     quickOpenTruncated = !!payload.truncated;
     quickOpenScanning = false;
   } else if (payload.added) {
-    const fresh = payload.added.filter(f => !quickOpenKeys.has(fileKey(f)));
-    if (fresh.length > 0) setQuickOpenFiles([...quickOpenFiles, ...fresh]);
+    if (payload.added.some(f => !quickOpenKeys.has(fileKey(f)))) setQuickOpenFiles(mergeFiles(quickOpenFiles, payload.added));
   }
   if (isQuickOpenOpen() && !isQuickOpenViewing()) renderQuickOpenResults();
 });
@@ -1346,7 +1347,9 @@ quickOpenModal()?.addEventListener("mousedown", (e) => {
   if (e.target === e.currentTarget) closeQuickOpen();
 });
 
-const isNewSessionDialogOpen = () => document.getElementById("config-modal")?.classList.contains("hidden") === false;
+// Another dialog on screen: Ctrl+P / Ctrl+N would open under it, since every overlay shares one z-index
+const isOtherModalOpen = (except: string) =>
+  Array.from(document.querySelectorAll(".modal-overlay:not(.hidden)")).some(el => el.id !== except);
 
 // Capture phase, so Ctrl+P and Ctrl+N work while a terminal has focus (the shell's history keys are given up)
 window.addEventListener("keydown", (e) => {
@@ -1354,12 +1357,12 @@ window.addEventListener("keydown", (e) => {
   if (plainCtrl && e.code === "KeyP") {
     e.preventDefault();
     e.stopPropagation();
-    if (!isNotesOpen()) void openQuickOpen();
+    if (!isOtherModalOpen("quick-open-modal")) void openQuickOpen();
   } else if (plainCtrl && e.code === "KeyN") {
     // Ctrl+N: the New Session dialog for the active session's project (the shell's Ctrl+N is given up)
     e.preventDefault();
     e.stopPropagation();
-    if (isQuickOpenOpen() || isNotesOpen() || isNewSessionDialogOpen()) return;
+    if (isOtherModalOpen("")) return;
     const projectId = activeSessionId ? sessions.get(activeSessionId)?.meta.projectId : undefined;
     const preferred = projectId && !isStandaloneProject(projectId) ? projectId : undefined;
     openNewSessionDialog(preferred).catch(error => console.error("Failed to open the new session dialog:", error));

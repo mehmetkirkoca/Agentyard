@@ -1,4 +1,4 @@
-import {fileKey, fuzzyScore, rankFiles} from "./fuzzy-match";
+import {fileKey, fuzzyScore, mergeFiles, rankFiles} from "./fuzzy-match";
 import {QuickOpenFile} from "./types";
 
 const f = (root: string, rel: string): QuickOpenFile => ({root, rel});
@@ -37,5 +37,19 @@ describe("rankFiles", () => {
   it("caps the result at the limit", () => {
     const many = Array.from({length: 80}, (_, i) => f("/p", `file${i}.ts`));
     expect(rankFiles("file", many, [])).toHaveLength(50);
+  });
+});
+
+describe("mergeFiles", () => {
+  it("keeps the first list and appends only new files from the second", () => {
+    expect(mergeFiles([f("/p", "a"), f("/p", "b")], [f("/p", "b"), f("/q", "b"), f("/p", "c")]))
+      .toEqual([f("/p", "a"), f("/p", "b"), f("/q", "b"), f("/p", "c")]);
+  });
+
+  it("merges two 20,000-file lists without a quadratic slowdown", () => {
+    const many = Array.from({length: 20000}, (_, i) => f("/p", `dir/file${i}.ts`));
+    const started = Date.now();
+    expect(mergeFiles(many, many)).toHaveLength(20000);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });
