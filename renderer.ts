@@ -1194,15 +1194,29 @@ function renderQuickOpenResults() {
     ? rankFiles(query, quickOpenFiles, quickOpenRecent.map(fileKey))
     : quickOpenRecent;
   quickOpenSelected = Math.min(quickOpenSelected, Math.max(0, quickOpenShown.length - 1));
+  const showingRecent = !query.trim();
   list.replaceChildren(...quickOpenShown.map((file, i) => {
-    const item = document.createElement("button");
+    const item = document.createElement("div");
     item.className = `quick-open-item${i === quickOpenSelected ? " active" : ""}`;
     const name = document.createElement("span");
     name.className = "quick-open-item-name";
     name.textContent = file.rel.split("/").pop() ?? file.rel;
     const where = document.createElement("span");
+    where.className = "quick-open-item-path";
     where.textContent = `${dirLabel(file.root)} › ${file.rel}`;
     item.append(name, where);
+    if (showingRecent) {
+      const remove = document.createElement("button");
+      remove.className = "quick-open-item-remove";
+      remove.textContent = "×";
+      remove.title = "Son açılanlardan çıkar";
+      remove.setAttribute("aria-label", "Son açılanlardan çıkar");
+      remove.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void removeQuickOpenRecent(file);
+      });
+      item.append(remove);
+    }
     item.addEventListener("mousedown", (e) => e.preventDefault());
     item.addEventListener("click", () => { void openQuickOpenFile(file); });
     return item;
@@ -1216,7 +1230,21 @@ function renderQuickOpenResults() {
   status.textContent = notes.join(" · ");
 }
 
+async function removeQuickOpenRecent(file: QuickOpenFile) {
+  const projectId = quickOpenProjectId;
+  if (!projectId) return;
+  try {
+    quickOpenRecent = await window.agentyard.invoke("quick-open-remove-recent", projectId, file.root, file.rel) as QuickOpenFile[];
+  } catch (error) {
+    showToast(`quick-open-remove-recent failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+    return;
+  }
+  renderQuickOpenResults();
+  quickOpenInput()?.focus();
+}
+
 function showQuickOpenSearch() {
+  quickOpenModal()?.querySelector(".quick-open-modal")?.classList.remove("viewing");
   document.getElementById("quick-open-viewer")?.classList.add("hidden");
   document.getElementById("quick-open-search")?.classList.remove("hidden");
   quickOpenInput()?.focus();
@@ -1275,6 +1303,7 @@ function showQuickOpenNotice(text: string) {
 async function openQuickOpenFile(file: QuickOpenFile) {
   const projectId = quickOpenProjectId;
   if (!projectId) return;
+  quickOpenModal()?.querySelector(".quick-open-modal")?.classList.add("viewing");
   document.getElementById("quick-open-search")?.classList.add("hidden");
   document.getElementById("quick-open-viewer")?.classList.remove("hidden");
   const title = document.getElementById("quick-open-viewer-title");

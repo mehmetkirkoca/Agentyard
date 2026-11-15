@@ -25,7 +25,7 @@ import {createTrustedIpc, hardenNavigation} from "./window-security";
 import {assertMcpConfig, assertRelPath, checkInputArgs, isKnownSessionId} from "./ipc-validation";
 import {scanRoot} from "./file-scan";
 import {FileView, readViewableFile} from "./file-view";
-import {addRecent, parseStoredRecent, priorityDirs} from "./recent-files";
+import {addRecent, parseStoredRecent, priorityDirs, removeRecent} from "./recent-files";
 import {assignProjects, canAddDir, computeDirOccupancy, ensureStandaloneProject, filterRepoCandidates, findProjectForDir, isStandaloneProject, normalizeDirs, Occupancy, STANDALONE_PROJECT_NAME, standaloneScratchDir} from "./project-model";
 import {scanClaudeProcesses} from "./process-scan";
 import {PromptHistory, readUserPrompts} from "./prompt-history";
@@ -2128,6 +2128,16 @@ trustedIpc.handle("quick-open-read-file", async (_event, projectId: unknown, roo
     writeRecentFiles(recent);
   }
   return view;
+});
+
+// The × on a recent entry: forget it, the file itself is untouched
+trustedIpc.handle("quick-open-remove-recent", (_event, projectId: unknown, root: unknown, rel: unknown): QuickOpenFile[] => {
+  const project = quickOpenProject(projectId);
+  if (typeof root !== "string") throw new Error("Unknown project or directory");
+  const recent = readRecentFiles();
+  recent[project.id] = removeRecent(recent[project.id] ?? [], {root, rel: assertRelPath(rel)});
+  writeRecentFiles(recent);
+  return recent[project.id];
 });
 
 // Entries whose directory left the project or whose file is gone are dropped from the store too

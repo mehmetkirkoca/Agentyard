@@ -1748,8 +1748,17 @@ body {
 
   /* Notes modal (Ctrl+Shift+N): note list on the left, the open note on the right */
   /* Quick Open (Ctrl+P): file search, then a read-only viewer */
+  /* Compact while searching (sized by its rows, like VS Code's), large while a file is shown */
   .quick-open-modal {
-    max-width: 960px;
+    max-width: 640px;
+    height: auto;
+    max-height: 60vh;
+  }
+
+  .quick-open-modal.viewing {
+    max-width: 1100px;
+    height: 80vh;
+    max-height: 80vh;
   }
 
   .quick-open-search {
@@ -1780,8 +1789,8 @@ body {
   }
 
   .quick-open-item {
-    @apply block w-full text-left truncate;
-    padding: 4px 12px;
+    @apply flex w-full items-center cursor-pointer;
+    padding: 4px 6px 4px 12px;
     font-size: 13px;
     border-left: 2px solid transparent;
     color: var(--vsc-fg-muted);
@@ -1797,9 +1806,36 @@ body {
   }
 
   .quick-open-item-name {
+    @apply flex-none;
     color: var(--vsc-fg-strong);
     font-weight: 600;
     margin-right: 8px;
+  }
+
+  .quick-open-item-path {
+    @apply flex-1 truncate;
+    min-width: 0;
+  }
+
+  .quick-open-item-remove {
+    @apply flex-none invisible;
+    width: 20px;
+    height: 20px;
+    margin-left: 6px;
+    border-radius: 4px;
+    font-size: 16px;
+    line-height: 1;
+    color: var(--vsc-fg-muted);
+  }
+
+  .quick-open-item:hover .quick-open-item-remove,
+  .quick-open-item.active .quick-open-item-remove {
+    @apply visible;
+  }
+
+  .quick-open-item-remove:hover {
+    background-color: var(--vsc-border-strong);
+    color: var(--vsc-fg-strong);
   }
 
   .quick-open-status {

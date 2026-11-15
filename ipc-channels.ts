@@ -33,6 +33,7 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "quick-open-get-recent",
   "quick-open-list-files",
   "quick-open-read-file",
+  "quick-open-remove-recent",
   "remove-mcp-server",
   "save-clipboard-image",
   "save-note",

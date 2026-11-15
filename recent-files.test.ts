@@ -1,4 +1,4 @@
-import {addRecent, MAX_RECENT_FILES, parseStoredRecent, priorityDirs} from "./recent-files";
+import {addRecent, MAX_RECENT_FILES, parseStoredRecent, priorityDirs, removeRecent} from "./recent-files";
 import {QuickOpenFile} from "./types";
 
 const f = (root: string, rel: string): QuickOpenFile => ({root, rel});
@@ -42,5 +42,13 @@ describe("priorityDirs", () => {
   it("lists folders of a root's recent files, newest first, without duplicates", () => {
     const list = [f("/p", "src/a.ts"), f("/q", "x/b.ts"), f("/p", "lib/c.ts"), f("/p", "src/d.ts")];
     expect(priorityDirs(list, "/p")).toEqual(["/p/src", "/p/lib"]);
+  });
+});
+
+describe("removeRecent", () => {
+  it("removes only the given file and keeps the order", () => {
+    const list = [f("/p", "a.ts"), f("/q", "a.ts"), f("/p", "b.ts")];
+    expect(removeRecent(list, f("/p", "a.ts"))).toEqual([f("/q", "a.ts"), f("/p", "b.ts")]);
+    expect(list).toHaveLength(3);
   });
 });

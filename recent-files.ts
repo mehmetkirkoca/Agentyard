@@ -34,3 +34,8 @@ export function priorityDirs(list: QuickOpenFile[], root: string): string[] {
   const dirs = list.filter(f => f.root === root).map(f => path.dirname(path.join(root, f.rel)));
   return [...new Set(dirs)];
 }
+
+export function removeRecent(list: QuickOpenFile[], file: QuickOpenFile): QuickOpenFile[] {
+  const key = fileKey(file);
+  return list.filter(f => fileKey(f) !== key);
+}
