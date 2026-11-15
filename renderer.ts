@@ -1244,7 +1244,6 @@ async function removeQuickOpenRecent(file: QuickOpenFile) {
 }
 
 function showQuickOpenSearch() {
-  quickOpenModal()?.querySelector(".quick-open-modal")?.classList.remove("viewing");
   document.getElementById("quick-open-viewer")?.classList.add("hidden");
   document.getElementById("quick-open-search")?.classList.remove("hidden");
   quickOpenInput()?.focus();
@@ -1303,7 +1302,6 @@ function showQuickOpenNotice(text: string) {
 async function openQuickOpenFile(file: QuickOpenFile) {
   const projectId = quickOpenProjectId;
   if (!projectId) return;
-  quickOpenModal()?.querySelector(".quick-open-modal")?.classList.add("viewing");
   document.getElementById("quick-open-search")?.classList.add("hidden");
   document.getElementById("quick-open-viewer")?.classList.remove("hidden");
   const title = document.getElementById("quick-open-viewer-title");
