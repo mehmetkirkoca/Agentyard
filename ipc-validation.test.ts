@@ -1,4 +1,4 @@
-import {assertMcpConfig, checkInputArgs, isKnownSessionId} from "./ipc-validation";
+import {assertMcpConfig, assertRelPath, checkInputArgs, isKnownSessionId} from "./ipc-validation";
 
 describe("isKnownSessionId", () => {
   const ids = new Set(["session-1", "session-2"]);
@@ -65,5 +65,17 @@ describe("assertMcpConfig", () => {
   it("rejects class instances and other non-plain objects", () => {
     expect(() => assertMcpConfig(new Date())).toThrow(/MCP server config/);
     expect(() => assertMcpConfig(new Map())).toThrow(/MCP server config/);
+  });
+});
+
+describe("assertRelPath", () => {
+  it("returns a relative path as is", () => {
+    expect(assertRelPath("src/a.ts")).toBe("src/a.ts");
+  });
+
+  it("rejects empty, absolute, NUL, non-string and over-long values", () => {
+    for (const value of ["", "/etc/passwd", "a\0b", 5, undefined, "a".repeat(4097)]) {
+      expect(() => assertRelPath(value)).toThrow("Invalid file path");
+    }
   });
 });

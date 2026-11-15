@@ -1,6 +1,8 @@
 // Argument checks for IPC channels that reach the filesystem, processes, git or MCP config.
 // Pure, so they are testable without Electron; main.ts decides how a failure is reported per channel.
 
+import * as path from "path";
+
 // `has` is all that is needed, so a Set of ids and the Map of live PTYs both fit
 export function isKnownSessionId(id: unknown, sessionIds: {has(id: string): boolean}): id is string {
   return typeof id === "string" && sessionIds.has(id);
@@ -22,4 +24,14 @@ export function assertMcpConfig(config: unknown): object {
     throw new Error("MCP server config must be a plain object");
   }
   return config as object;
+}
+
+// Quick Open: a path relative to a project directory; containment is checked again on the real path
+const MAX_REL_PATH_LENGTH = 4096;
+
+export function assertRelPath(rel: unknown): string {
+  if (typeof rel !== "string" || rel === "" || rel.length > MAX_REL_PATH_LENGTH || rel.includes("\0") || path.isAbsolute(rel)) {
+    throw new Error("Invalid file path");
+  }
+  return rel;
 }
