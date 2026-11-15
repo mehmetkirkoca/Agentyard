@@ -1750,7 +1750,7 @@ body {
   /* Quick Open (Ctrl+P): file search, then a read-only viewer */
   /* Compact while searching (sized by its rows, like VS Code's), large while a file is shown */
   .quick-open-modal {
-    max-width: 640px;
+    max-width: 900px;
     height: auto;
     max-height: 60vh;
   }
