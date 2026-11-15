@@ -1346,13 +1346,23 @@ quickOpenModal()?.addEventListener("mousedown", (e) => {
   if (e.target === e.currentTarget) closeQuickOpen();
 });
 
-// Capture phase, so Ctrl+P works while a terminal has focus (the shell's Ctrl+P history is given up)
+const isNewSessionDialogOpen = () => document.getElementById("config-modal")?.classList.contains("hidden") === false;
+
+// Capture phase, so Ctrl+P and Ctrl+N work while a terminal has focus (the shell's history keys are given up)
 window.addEventListener("keydown", (e) => {
   const plainCtrl = e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey;
   if (plainCtrl && e.code === "KeyP") {
     e.preventDefault();
     e.stopPropagation();
     if (!isNotesOpen()) void openQuickOpen();
+  } else if (plainCtrl && e.code === "KeyN") {
+    // Ctrl+N: the New Session dialog for the active session's project (the shell's Ctrl+N is given up)
+    e.preventDefault();
+    e.stopPropagation();
+    if (isQuickOpenOpen() || isNotesOpen() || isNewSessionDialogOpen()) return;
+    const projectId = activeSessionId ? sessions.get(activeSessionId)?.meta.projectId : undefined;
+    const preferred = projectId && !isStandaloneProject(projectId) ? projectId : undefined;
+    openNewSessionDialog(preferred).catch(error => console.error("Failed to open the new session dialog:", error));
   } else if (e.key === "Escape" && isQuickOpenOpen()) {
     e.preventDefault();
     e.stopPropagation();
