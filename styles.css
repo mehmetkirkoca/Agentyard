@@ -82,6 +82,17 @@ body {
   background-color: var(--vsc-scrollbar-hover);
 }
 
+/* Quick Open: the file view and the result list show where you are from the start, not only on hover */
+.quick-open-content::-webkit-scrollbar-thumb,
+.quick-open-results::-webkit-scrollbar-thumb {
+  background-color: var(--vsc-scrollbar);
+}
+
+.quick-open-content::-webkit-scrollbar-thumb:hover,
+.quick-open-results::-webkit-scrollbar-thumb:hover {
+  background-color: var(--vsc-scrollbar-hover);
+}
+
 @layer components {
   /* Sidebar */
   .sidebar {
