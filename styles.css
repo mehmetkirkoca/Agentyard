@@ -1747,6 +1747,113 @@ body {
   }
 
   /* Notes modal (Ctrl+Shift+N): note list on the left, the open note on the right */
+  /* Quick Open (Ctrl+P): file search, then a read-only viewer */
+  .quick-open-modal {
+    max-width: 960px;
+  }
+
+  .quick-open-search {
+    @apply flex flex-col flex-1;
+    min-height: 0;
+  }
+
+  .quick-open-search.hidden,
+  .quick-open-viewer.hidden,
+  .quick-open-notice.hidden {
+    display: none;
+  }
+
+  .quick-open-input {
+    @apply flex-none outline-none;
+    margin: 8px;
+    padding: 6px 10px;
+    border-radius: 4px;
+    font-size: 13px;
+    background-color: var(--vsc-input);
+    border: 1px solid var(--vsc-focus);
+    color: var(--vsc-fg-strong);
+  }
+
+  .quick-open-results {
+    @apply flex-1 overflow-y-auto;
+    min-height: 0;
+  }
+
+  .quick-open-item {
+    @apply block w-full text-left truncate;
+    padding: 4px 12px;
+    font-size: 13px;
+    border-left: 2px solid transparent;
+    color: var(--vsc-fg-muted);
+  }
+
+  .quick-open-item:hover {
+    background-color: var(--vsc-hover);
+  }
+
+  .quick-open-item.active {
+    background-color: var(--vsc-active-focus);
+    border-left-color: var(--vsc-focus);
+  }
+
+  .quick-open-item-name {
+    color: var(--vsc-fg-strong);
+    font-weight: 600;
+    margin-right: 8px;
+  }
+
+  .quick-open-status {
+    @apply flex-none;
+    padding: 4px 12px;
+    font-size: 11px;
+    color: var(--vsc-fg-muted);
+    border-top: 1px solid var(--vsc-border);
+  }
+
+  .quick-open-viewer {
+    @apply flex flex-col flex-1;
+    min-height: 0;
+  }
+
+  .quick-open-viewer-title {
+    @apply truncate;
+  }
+
+  .quick-open-notice {
+    @apply flex flex-1 items-center justify-center;
+    font-size: 13px;
+    color: var(--vsc-fg-muted);
+  }
+
+  .quick-open-content {
+    @apply flex flex-1 overflow-auto;
+    min-height: 0;
+    background-color: var(--vsc-bg);
+    font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .quick-open-content.hidden {
+    display: none;
+  }
+
+  .quick-open-gutter {
+    @apply flex-none text-right select-none;
+    margin: 0;
+    padding: 12px 12px 12px 14px;
+    color: var(--vsc-fg-muted);
+    border-right: 1px solid var(--vsc-border);
+  }
+
+  .quick-open-text {
+    @apply flex-1;
+    margin: 0;
+    padding: 12px 14px;
+    color: var(--vsc-fg);
+    tab-size: 4;
+  }
+
   .notes-modal {
     max-width: 960px;
   }

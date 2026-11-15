@@ -4,9 +4,10 @@ import {buildPathPaste} from "./attach-paste";
 import {pasteFromClipboard, sanitizePaste} from "./clipboard-paste";
 import {escapeHtml} from "./html-utils";
 import {Note, noteTitle} from "./notes-model";
+import {fileKey, rankFiles} from "./fuzzy-match";
 import {mcpServerDetailsHtml} from "./mcp-utils";
 import {findImageTags, PastedImage} from "./transcript-images";
-import {PersistedSession, Project, SessionConfig, SessionRuntime, SessionStatus, SessionType} from "./types";
+import {FileView, PersistedSession, Project, QuickOpenFile, SessionConfig, SessionRuntime, SessionStatus, SessionType} from "./types";
 import {isStandaloneProject, STANDALONE_PROJECT_ID, STANDALONE_PROJECT_NAME} from "./project-constants";
 import {buildSidebar, buildStandaloneGroup, SidebarGroup, filterSidebarGroup, formatAge, moveProjectInOrder} from "./sidebar-model";
 import {isClaudeSessionReady, isCopyKey, resyncViewport} from "./terminal-utils";
@@ -1156,6 +1157,207 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     e.stopPropagation();
     void closeNotes();
+  }
+}, true);
+
+// Quick Open (Ctrl+P): find a file in the active session's project directories and read it here
+const quickOpenModal = () => document.getElementById("quick-open-modal");
+const isQuickOpenOpen = () => quickOpenModal()?.classList.contains("hidden") === false;
+const isQuickOpenViewing = () => document.getElementById("quick-open-viewer")?.classList.contains("hidden") === false;
+const quickOpenInput = () => document.getElementById("quick-open-input") as HTMLInputElement | null;
+
+let quickOpenProjectId: string | null = null;
+let quickOpenFiles: QuickOpenFile[] = [];
+let quickOpenKeys = new Set<string>();
+let quickOpenRecent: QuickOpenFile[] = [];
+let quickOpenShown: QuickOpenFile[] = [];
+let quickOpenSelected = 0;
+let quickOpenScanning = false;
+let quickOpenTruncated = false;
+let quickOpenReturnFocus: HTMLElement | null = null;
+
+const dirLabel = (root: string) => root.split("/").filter(Boolean).pop() ?? root;
+
+function setQuickOpenFiles(files: QuickOpenFile[]) {
+  quickOpenFiles = files;
+  quickOpenKeys = new Set(files.map(fileKey));
+}
+
+function renderQuickOpenResults() {
+  const list = document.getElementById("quick-open-results");
+  const status = document.getElementById("quick-open-status");
+  if (!list || !status) return;
+  const query = quickOpenInput()?.value ?? "";
+  quickOpenShown = query.trim()
+    ? rankFiles(query, quickOpenFiles, quickOpenRecent.map(fileKey))
+    : quickOpenRecent;
+  quickOpenSelected = Math.min(quickOpenSelected, Math.max(0, quickOpenShown.length - 1));
+  list.replaceChildren(...quickOpenShown.map((file, i) => {
+    const item = document.createElement("button");
+    item.className = `quick-open-item${i === quickOpenSelected ? " active" : ""}`;
+    const name = document.createElement("span");
+    name.className = "quick-open-item-name";
+    name.textContent = file.rel.split("/").pop() ?? file.rel;
+    const where = document.createElement("span");
+    where.textContent = `${dirLabel(file.root)} › ${file.rel}`;
+    item.append(name, where);
+    item.addEventListener("mousedown", (e) => e.preventDefault());
+    item.addEventListener("click", () => { void openQuickOpenFile(file); });
+    return item;
+  }));
+  list.querySelector(".quick-open-item.active")?.scrollIntoView({block: "nearest"});
+  const notes: string[] = [];
+  if (quickOpenScanning) notes.push("Taranıyor…");
+  if (quickOpenTruncated) notes.push("Liste kısaltıldı (dizin başına 20.000 dosya)");
+  if (query.trim() && quickOpenShown.length === 0 && !quickOpenScanning) notes.push("Eşleşen dosya yok");
+  if (!query.trim() && quickOpenShown.length === 0) notes.push("Son açılan dosya yok, aramak için yaz");
+  status.textContent = notes.join(" · ");
+}
+
+function showQuickOpenSearch() {
+  document.getElementById("quick-open-viewer")?.classList.add("hidden");
+  document.getElementById("quick-open-search")?.classList.remove("hidden");
+  quickOpenInput()?.focus();
+}
+
+async function openQuickOpen() {
+  const projectId = activeSessionId ? sessions.get(activeSessionId)?.meta.projectId : undefined;
+  if (!projectId) {
+    showToast("Açık bir session yok", "info");
+    return;
+  }
+  if (isQuickOpenOpen()) {
+    showQuickOpenSearch();
+    quickOpenInput()?.select();
+    return;
+  }
+  quickOpenReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (quickOpenProjectId !== projectId) setQuickOpenFiles([]);
+  quickOpenProjectId = projectId;
+  quickOpenSelected = 0;
+  const input = quickOpenInput();
+  if (input) input.value = "";
+  quickOpenModal()?.classList.remove("hidden");
+  showQuickOpenSearch();
+  try {
+    const [recent, listed] = await Promise.all([
+      window.agentyard.invoke("quick-open-get-recent", projectId) as Promise<QuickOpenFile[]>,
+      window.agentyard.invoke("quick-open-list-files", projectId) as Promise<{files: QuickOpenFile[]; truncated: boolean; scanning: boolean}>,
+    ]);
+    if (quickOpenProjectId !== projectId) return;
+    quickOpenRecent = recent;
+    // Files streamed in while the call was in flight are kept
+    if (listed.files.length > 0) setQuickOpenFiles([...listed.files, ...quickOpenFiles.filter(f => !listed.files.some(l => fileKey(l) === fileKey(f)))]);
+    quickOpenTruncated = listed.truncated;
+    quickOpenScanning = listed.scanning;
+  } catch (error) {
+    showToast(`Quick Open failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+  renderQuickOpenResults();
+}
+
+function closeQuickOpen() {
+  if (!isQuickOpenOpen()) return;
+  quickOpenModal()?.classList.add("hidden");
+  quickOpenReturnFocus?.focus();
+  quickOpenReturnFocus = null;
+}
+
+function showQuickOpenNotice(text: string) {
+  const notice = document.getElementById("quick-open-notice");
+  if (notice) notice.textContent = text;
+  notice?.classList.remove("hidden");
+  document.getElementById("quick-open-content")?.classList.add("hidden");
+}
+
+async function openQuickOpenFile(file: QuickOpenFile) {
+  const projectId = quickOpenProjectId;
+  if (!projectId) return;
+  document.getElementById("quick-open-search")?.classList.add("hidden");
+  document.getElementById("quick-open-viewer")?.classList.remove("hidden");
+  const title = document.getElementById("quick-open-viewer-title");
+  if (title) title.textContent = `${dirLabel(file.root)} › ${file.rel}`;
+  const gutter = document.getElementById("quick-open-gutter");
+  const text = document.getElementById("quick-open-text");
+  if (gutter) gutter.textContent = "";
+  if (text) text.textContent = "";
+  showQuickOpenNotice("Yükleniyor…");
+  (document.getElementById("quick-open-back") as HTMLElement | null)?.focus();
+  let view: FileView;
+  try {
+    view = await window.agentyard.invoke("quick-open-read-file", projectId, file.root, file.rel) as FileView;
+  } catch (error) {
+    view = {kind: "error", message: error instanceof Error ? error.message : String(error)};
+  }
+  if (view.kind === "text") {
+    quickOpenRecent = [file, ...quickOpenRecent.filter(f => fileKey(f) !== fileKey(file))];
+    const lines = view.content.split(/\r?\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    if (gutter) gutter.textContent = lines.map((_, i) => String(i + 1)).join("\n");
+    if (text) text.textContent = lines.join("\n");
+    document.getElementById("quick-open-notice")?.classList.add("hidden");
+    const content = document.getElementById("quick-open-content");
+    content?.classList.remove("hidden");
+    content?.scrollTo(0, 0);
+  } else if (view.kind === "too-large") {
+    quickOpenRecent = [file, ...quickOpenRecent.filter(f => fileKey(f) !== fileKey(file))];
+    showQuickOpenNotice(`Dosya çok büyük (${(view.size / (1024 * 1024)).toFixed(1)} MB), gösterilmiyor`);
+  } else if (view.kind === "binary") {
+    quickOpenRecent = [file, ...quickOpenRecent.filter(f => fileKey(f) !== fileKey(file))];
+    showQuickOpenNotice("Binary dosya, gösterilmiyor");
+  } else {
+    showQuickOpenNotice(`Dosya açılamadı: ${view.message}`);
+  }
+}
+
+window.agentyard.on("quick-open-files-updated", (projectId: string, payload: {added?: QuickOpenFile[]; done?: boolean; files?: QuickOpenFile[]; truncated?: boolean}) => {
+  if (projectId !== quickOpenProjectId) return;
+  if (payload.done && payload.files) {
+    setQuickOpenFiles(payload.files);
+    quickOpenTruncated = !!payload.truncated;
+    quickOpenScanning = false;
+  } else if (payload.added) {
+    const fresh = payload.added.filter(f => !quickOpenKeys.has(fileKey(f)));
+    if (fresh.length > 0) setQuickOpenFiles([...quickOpenFiles, ...fresh]);
+  }
+  if (isQuickOpenOpen() && !isQuickOpenViewing()) renderQuickOpenResults();
+});
+
+quickOpenInput()?.addEventListener("input", () => {
+  quickOpenSelected = 0;
+  renderQuickOpenResults();
+});
+
+quickOpenInput()?.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    quickOpenSelected = Math.max(0, Math.min(quickOpenShown.length - 1, quickOpenSelected + step));
+    renderQuickOpenResults();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const file = quickOpenShown[quickOpenSelected];
+    if (file) void openQuickOpenFile(file);
+  }
+});
+
+document.getElementById("quick-open-back")?.addEventListener("click", showQuickOpenSearch);
+quickOpenModal()?.addEventListener("mousedown", (e) => {
+  if (e.target === e.currentTarget) closeQuickOpen();
+});
+
+// Capture phase, so Ctrl+P works while a terminal has focus (the shell's Ctrl+P history is given up)
+window.addEventListener("keydown", (e) => {
+  const plainCtrl = e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey;
+  if (plainCtrl && e.code === "KeyP") {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isNotesOpen()) void openQuickOpen();
+  } else if (e.key === "Escape" && isQuickOpenOpen()) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (isQuickOpenViewing()) showQuickOpenSearch();
+    else closeQuickOpen();
   }
 }, true);
 

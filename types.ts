@@ -25,6 +25,13 @@ export interface QuickOpenFile {
   rel: string;
 }
 
+// What the Quick Open viewer gets for one file (file-view.ts)
+export type FileView =
+  | {kind: "text"; content: string}
+  | {kind: "too-large"; size: number}
+  | {kind: "binary"}
+  | {kind: "error"; message: string};
+
 export enum SessionStatus {
   RUNNING = "running",
   WAITING = "waiting",

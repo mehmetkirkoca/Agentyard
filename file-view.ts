@@ -3,15 +3,13 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import {FileView} from "./types";
+
+export type {FileView};
 
 export const MAX_VIEW_BYTES = 1024 * 1024;
 export const BINARY_SNIFF_BYTES = 8192;
 
-export type FileView =
-  | {kind: "text"; content: string}
-  | {kind: "too-large"; size: number}
-  | {kind: "binary"}
-  | {kind: "error"; message: string};
 
 export async function readViewableFile(root: string, rel: string): Promise<FileView> {
   try {
