@@ -19,6 +19,12 @@ export interface Project {
   dirs: string[];
 }
 
+// A file found by Quick Open: root is one of the project's directories, rel uses "/" separators
+export interface QuickOpenFile {
+  root: string;
+  rel: string;
+}
+
 export enum SessionStatus {
   RUNNING = "running",
   WAITING = "waiting",
