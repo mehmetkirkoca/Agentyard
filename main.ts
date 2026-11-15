@@ -22,7 +22,10 @@ import {buildEditorLaunch, DEFAULT_EDITOR_ID, editorEnv} from "./editor-launch";
 import {addWorktree, applyPatch, diffAgainstBranch, getBranches, getCurrentBranch} from "./git-utils";
 import {ensurePrivateDir, writePrivateFile} from "./private-files";
 import {createTrustedIpc, hardenNavigation} from "./window-security";
-import {assertMcpConfig, checkInputArgs, isKnownSessionId} from "./ipc-validation";
+import {assertMcpConfig, assertRelPath, checkInputArgs, isKnownSessionId} from "./ipc-validation";
+import {scanRoot} from "./file-scan";
+import {FileView, readViewableFile} from "./file-view";
+import {addRecent, parseStoredRecent, priorityDirs} from "./recent-files";
 import {assignProjects, canAddDir, computeDirOccupancy, ensureStandaloneProject, filterRepoCandidates, findProjectForDir, isStandaloneProject, normalizeDirs, Occupancy, STANDALONE_PROJECT_NAME, standaloneScratchDir} from "./project-model";
 import {scanClaudeProcesses} from "./process-scan";
 import {PromptHistory, readUserPrompts} from "./prompt-history";
@@ -43,7 +46,7 @@ import {
   runSyncTick,
   transcriptExists,
 } from "./transcript-sync";
-import {PersistedSession, Project, SessionConfig, SessionRuntime, SessionStatus, SessionType} from "./types";
+import {PersistedSession, Project, QuickOpenFile, SessionConfig, SessionRuntime, SessionStatus, SessionType} from "./types";
 
 // One app per profile: a second one would find localStorage's leveldb locked by the first and come
 // up empty (only the Default workspace). It exits here, before the data migration, the store or a
@@ -2061,6 +2064,83 @@ trustedIpc.handle("save-note", (_event, id: unknown, content: unknown) => {
 
 trustedIpc.handle("delete-note", (_event, id: unknown) => {
   writeNotes(deleteNote(readNotes(), assertNoteId(id)));
+});
+
+// Quick Open (Ctrl+P): the files of a project's directories, kept in memory per project.
+// The cached list answers at once; a rescan streams its files and then replaces the cache.
+type QuickOpenList = {files: QuickOpenFile[]; truncated: boolean};
+const quickOpenCache = new Map<string, QuickOpenList>();
+const quickOpenScans = new Map<string, Promise<void>>();
+
+const readRecentFiles = () => parseStoredRecent((store as any).get("quickOpenRecent"));
+const writeRecentFiles = (recent: ReturnType<typeof readRecentFiles>) => (store as any).set("quickOpenRecent", recent);
+
+function quickOpenProject(projectId: unknown): Project {
+  const project = typeof projectId === "string" ? getProjects().find(p => p.id === projectId) : undefined;
+  if (!project) throw new Error("Unknown project or directory");
+  return project;
+}
+
+function sendQuickOpenUpdate(projectId: string, payload: {added: QuickOpenFile[]} | ({done: true} & QuickOpenList)) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("quick-open-files-updated", projectId, payload);
+}
+
+// One scan per project at a time: a second Ctrl+P while one runs shares it
+function startQuickOpenScan(project: Project): void {
+  if (quickOpenScans.has(project.id)) return;
+  const recent = readRecentFiles()[project.id] ?? [];
+  const scan = (async () => {
+    const files: QuickOpenFile[] = [];
+    let truncated = false;
+    for (const root of project.dirs) {
+      const result = await scanRoot(root, {
+        priorityDirs: priorityDirs(recent, root),
+        onBatch: rels => sendQuickOpenUpdate(project.id, {added: rels.map(rel => ({root, rel}))}),
+      });
+      files.push(...result.files.map(rel => ({root, rel})));
+      truncated ||= result.truncated;
+    }
+    quickOpenCache.set(project.id, {files, truncated});
+    sendQuickOpenUpdate(project.id, {done: true, files, truncated});
+  })().catch(error => {
+    console.error(`Quick Open scan failed for project ${project.id}:`, error);
+  }).finally(() => {
+    quickOpenScans.delete(project.id);
+  });
+  quickOpenScans.set(project.id, scan);
+}
+
+trustedIpc.handle("quick-open-list-files", (_event, projectId: unknown) => {
+  const project = quickOpenProject(projectId);
+  const cached = quickOpenCache.get(project.id) ?? {files: [], truncated: false};
+  startQuickOpenScan(project);
+  return {...cached, scanning: true};
+});
+
+trustedIpc.handle("quick-open-read-file", async (_event, projectId: unknown, root: unknown, rel: unknown): Promise<FileView> => {
+  const project = quickOpenProject(projectId);
+  if (typeof root !== "string" || !project.dirs.includes(root)) throw new Error("Unknown project or directory");
+  const file = {root, rel: assertRelPath(rel)};
+  const view = await readViewableFile(file.root, file.rel);
+  if (view.kind !== "error") {
+    const recent = readRecentFiles();
+    recent[project.id] = addRecent(recent[project.id] ?? [], file);
+    writeRecentFiles(recent);
+  }
+  return view;
+});
+
+// Entries whose directory left the project or whose file is gone are dropped from the store too
+trustedIpc.handle("quick-open-get-recent", (_event, projectId: unknown): QuickOpenFile[] => {
+  const project = quickOpenProject(projectId);
+  const recent = readRecentFiles();
+  const list = recent[project.id] ?? [];
+  const kept = list.filter(f => project.dirs.includes(f.root) && fs.existsSync(path.join(f.root, f.rel)));
+  if (kept.length !== list.length) {
+    recent[project.id] = kept;
+    writeRecentFiles(recent);
+  }
+  return kept;
 });
 
 // Get app version
