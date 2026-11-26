@@ -35,3 +35,17 @@ export function assertRelPath(rel: unknown): string {
   }
   return rel;
 }
+
+// Terminal links (OSC 8) go to the default browser; file:, javascript: and the like never leave the app
+export function assertExternalUrl(url: unknown): string {
+  let parsed: URL | undefined;
+  try {
+    if (typeof url === "string") parsed = new URL(url);
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    throw new Error("Only http and https links can be opened");
+  }
+  return parsed.href;
+}

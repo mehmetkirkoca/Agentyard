@@ -1,5 +1,5 @@
 import {exec, execFile, spawn, spawnSync} from "child_process";
-import {app, BrowserWindow, clipboard, dialog, ipcMain, Notification} from "electron";
+import {app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell} from "electron";
 import Store from "electron-store";
 import * as fs from "fs";
 import * as pty from "node-pty";
@@ -22,7 +22,7 @@ import {buildEditorLaunch, DEFAULT_EDITOR_ID, editorEnv} from "./editor-launch";
 import {addWorktree, applyPatch, diffAgainstBranch, getBranches, getCurrentBranch} from "./git-utils";
 import {ensurePrivateDir, writePrivateFile} from "./private-files";
 import {createTrustedIpc, hardenNavigation} from "./window-security";
-import {assertMcpConfig, assertRelPath, checkInputArgs, isKnownSessionId} from "./ipc-validation";
+import {assertExternalUrl, assertMcpConfig, assertRelPath, checkInputArgs, isKnownSessionId} from "./ipc-validation";
 import {scanRoot} from "./file-scan";
 import {FileView, readViewableFile} from "./file-view";
 import {addRecent, parseStoredRecent, priorityDirs, removeRecent} from "./recent-files";
@@ -2129,6 +2129,16 @@ trustedIpc.handle("quick-open-read-file", async (_event, projectId: unknown, roo
     writeRecentFiles(recent);
   }
   return view;
+});
+
+// A terminal link the user confirmed: the window itself never navigates or opens one (window-security.ts)
+trustedIpc.handle("open-external-link", async (_event, url: unknown): Promise<void> => {
+  const href = assertExternalUrl(url);
+  try {
+    await shell.openExternal(href);
+  } catch (error) {
+    throw new Error(`Could not open ${href}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 });
 
 // The × on a recent entry: forget it, the file itself is untouched

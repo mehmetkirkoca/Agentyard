@@ -700,6 +700,18 @@ function saveShellRatio() {
   }
 }
 
+// xterm's default OSC 8 handler calls window.open, which the window denies (window-security.ts):
+// the link is confirmed here and main opens it in the default browser. The text shown can differ
+// from the target, so the confirm names the real URL.
+const terminalLinkHandler = {
+  activate(_event: MouseEvent, uri: string) {
+    if (!confirm(`Open this link in your browser?\n\n${uri}`)) return;
+    window.agentyard.invoke("open-external-link", uri).catch((error: unknown) => {
+      showToast(error instanceof Error ? error.message : String(error), "error");
+    });
+  },
+};
+
 function terminalOptions() {
   return {
     cursorBlink: terminalSettings.cursorBlink,
@@ -707,6 +719,7 @@ function terminalOptions() {
     fontFamily: terminalSettings.fontFamily,
     theme: THEME_PRESETS[terminalSettings.theme] || THEME_PRESETS["macos-dark"],
     scrollSensitivity: terminalSettings.scrollSpeed || 1,
+    linkHandler: terminalLinkHandler,
   };
 }
 
@@ -891,6 +904,7 @@ function createTerminalUI(sessionId: string) {
     fontFamily: terminalSettings.fontFamily,
     theme: themeColors,
     scrollSensitivity: terminalSettings.scrollSpeed || 1,
+    linkHandler: terminalLinkHandler,
   });
 
   const fitAddon = new FitAddon();

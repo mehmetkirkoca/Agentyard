@@ -1,4 +1,4 @@
-import {assertMcpConfig, assertRelPath, checkInputArgs, isKnownSessionId} from "./ipc-validation";
+import {assertExternalUrl, assertMcpConfig, assertRelPath, checkInputArgs, isKnownSessionId} from "./ipc-validation";
 
 describe("isKnownSessionId", () => {
   const ids = new Set(["session-1", "session-2"]);
@@ -76,6 +76,19 @@ describe("assertRelPath", () => {
   it("rejects empty, absolute, NUL, non-string and over-long values", () => {
     for (const value of ["", "/etc/passwd", "a\0b", 5, undefined, "a".repeat(4097)]) {
       expect(() => assertRelPath(value)).toThrow("Invalid file path");
+    }
+  });
+});
+
+describe("assertExternalUrl", () => {
+  it("returns an http or https URL in its normalized form", () => {
+    expect(assertExternalUrl("https://example.com/a?b=1")).toBe("https://example.com/a?b=1");
+    expect(assertExternalUrl("HTTP://Example.com")).toBe("http://example.com/");
+  });
+
+  it("rejects other schemes, malformed and non-string values", () => {
+    for (const value of ["file:///etc/passwd", "javascript:alert(1)", "ssh://host", "not a url", "", 5, undefined]) {
+      expect(() => assertExternalUrl(value)).toThrow("Only http and https links can be opened");
     }
   });
 });

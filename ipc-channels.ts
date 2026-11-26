@@ -31,6 +31,7 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "list-central-skills",
   "list-mcp-servers",
   "list-slash-commands",
+  "open-external-link",
   "open-in-editor",
   "quick-open-get-recent",
   "quick-open-list-files",
