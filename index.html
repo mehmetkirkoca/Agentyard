@@ -45,6 +45,14 @@
             <div id="standalone-session-list"></div>
           </div>
 
+          <div class="sidebar-section" id="skills-section">
+            <div class="sidebar-section-header">
+              <div id="skills-toggle" class="sidebar-section-title section-toggle" title="Collapse / expand"><span id="skills-chevron" class="section-chevron">▾</span>SKILLS</div>
+              <button id="manage-skills-btn" class="section-add-btn" title="Manage Central Skills (Ctrl+Shift+S)">+</button>
+            </div>
+            <div id="central-skills-list"></div>
+          </div>
+
           <div class="sidebar-section" id="mcp-section" style="display: none;">
             <div class="sidebar-section-header">
               <div id="mcp-toggle" class="sidebar-section-title section-toggle" title="Collapse / expand"><span id="mcp-chevron" class="section-chevron">▾</span>MCP SERVERS</div>
@@ -174,6 +182,41 @@
           <div id="quick-open-content" class="quick-open-content">
             <pre id="quick-open-gutter" class="quick-open-gutter"></pre>
             <pre id="quick-open-text" class="quick-open-text"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Central Skills Modal: central ~/.agentyard/skills/<name>/SKILL.md manager & security scanner (Ctrl+Shift+S) -->
+    <div id="skills-modal" class="modal-overlay hidden">
+      <div class="modal session-modal notes-modal">
+        <div class="session-modal-header">
+          <h2 class="modal-title">Central Skills (~/.agentyard/skills)</h2>
+          <button id="skills-close" class="session-modal-close" title="Close (Esc)" aria-label="Close">×</button>
+        </div>
+        <div class="notes-body">
+          <div class="notes-sidebar">
+            <button id="skills-new" class="notes-new-btn">+ New Skill</button>
+            <div id="skills-new-form" class="px-2 pb-2 hidden">
+              <input type="text" id="skills-new-name" class="form-input text-xs py-1 px-2 w-full" placeholder="e.g. youtube-transcript (Enter)" />
+            </div>
+            <div id="skills-modal-list" class="notes-list"></div>
+          </div>
+          <div class="notes-editor">
+            <div id="skills-empty" class="notes-empty">No central skills yet. Click + New Skill to create or import one.</div>
+            <div id="skills-editor-toolbar" class="notes-editor-toolbar hidden">
+              <div class="flex items-center space-x-2 min-w-0">
+                <span id="skills-current-name" class="text-xs font-mono text-gray-200 truncate"></span>
+                <button id="skills-link-toggle" class="btn-secondary text-xs px-2 py-0.5"></button>
+              </div>
+              <div class="flex items-center space-x-2">
+                <button id="skills-agent-audit" class="btn-secondary text-xs px-2 py-0.5" title="Ask the active agent to audit this skill for security">🔍 Agent Audit</button>
+                <button id="skills-save" class="btn-primary text-xs px-2 py-0.5">Save</button>
+                <button id="skills-delete" class="btn-danger notes-delete-btn">Delete</button>
+              </div>
+            </div>
+            <div id="skills-audit-banner" class="skills-audit-banner hidden"></div>
+            <textarea id="skills-textarea" class="notes-textarea hidden" spellcheck="false" placeholder="---&#10;name: my-skill&#10;description: When to use this skill&#10;---&#10;&#10;# Instructions..."></textarea>
           </div>
         </div>
       </div>

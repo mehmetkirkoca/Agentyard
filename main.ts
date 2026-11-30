@@ -32,6 +32,7 @@ import {PromptHistory, readUserPrompts} from "./prompt-history";
 import {listAntigravitySlashCommands, listGeminiSlashCommands, listSlashCommands, readSessionModel, SessionModel, SlashCommand} from "./prompt-toolbar";
 import {buildForkTranscript} from "./fork-transcript";
 import {assertNoteContent, assertNoteId, createNote, deleteNote, parseStoredNotes, sortNotes, updateNote} from "./notes-model";
+import {deleteCentralSkill, listCentralSkills, saveCentralSkill, toggleProjectSkillLink} from "./skills-store";
 import {isTerminalReportOnly, nextStatus, parseHookEvents, statusOnAppQuit, statusOnUserInput, statusOnView} from "./session-status";
 import {BRACKETED_PASTE_MODE_ENABLE, isTerminalReady} from "./terminal-utils";
 import {hasMcpListResult, mcpAddJsonCommand, mcpGetCommand, mcpRemoveCommand, parseMcpListOutput} from "./mcp-utils";
@@ -2151,6 +2152,26 @@ trustedIpc.handle("quick-open-get-recent", (_event, projectId: unknown): QuickOp
     writeRecentFiles(recent);
   }
   return kept;
+});
+
+// Central skills (~/.agentyard/skills/<name>/SKILL.md) and per-project symlink linking
+trustedIpc.handle("list-central-skills", (_event, projectDir?: unknown) => {
+  const dir = typeof projectDir === "string" && projectDir !== "" ? projectDir : undefined;
+  return listCentralSkills(appHome(), dir);
+});
+
+trustedIpc.handle("save-central-skill", (_event, name: unknown, content: unknown, projectDir?: unknown) => {
+  const dir = typeof projectDir === "string" && projectDir !== "" ? projectDir : undefined;
+  return saveCentralSkill(appHome(), name, content, dir);
+});
+
+trustedIpc.handle("delete-central-skill", (_event, name: unknown) => {
+  deleteCentralSkill(appHome(), name);
+});
+
+trustedIpc.handle("toggle-project-skill", (_event, projectDir: unknown, name: unknown, enable: unknown) => {
+  if (typeof projectDir !== "string" || projectDir === "") throw new Error("projectDir is required");
+  return toggleProjectSkillLink(appHome(), projectDir, name, !!enable);
 });
 
 // Get app version

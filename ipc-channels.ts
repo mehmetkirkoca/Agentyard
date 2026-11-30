@@ -10,6 +10,7 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "clipboard-read-text",
   "clipboard-write-text",
   "create-note",
+  "delete-central-skill",
   "delete-note",
   "gemini-voice-enabled",
   "get-agy-models",
@@ -27,6 +28,7 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "get-session-prompts",
   "get-terminal-settings",
   "get-usage-limits",
+  "list-central-skills",
   "list-mcp-servers",
   "list-slash-commands",
   "open-in-editor",
@@ -35,6 +37,7 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "quick-open-read-file",
   "quick-open-remove-recent",
   "remove-mcp-server",
+  "save-central-skill",
   "save-clipboard-image",
   "save-note",
   "save-project",
@@ -48,6 +51,7 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "set-skip-permissions",
   "show-waiting-notification",
   "side-shell-start",
+  "toggle-project-skill",
 ];
 
 // Fire-and-forget channels (ipcMain.on <-> ipcRenderer.send)

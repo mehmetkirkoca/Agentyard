@@ -2012,6 +2012,43 @@ body {
     color: var(--vsc-fg-muted);
   }
 
+  .skills-audit-banner {
+    padding: 6px 12px;
+    font-size: 11px;
+    background-color: rgba(180, 120, 20, 0.18);
+    border-bottom: 1px solid rgba(220, 160, 40, 0.45);
+    color: #f4d078;
+  }
+
+  .skills-audit-banner.hidden {
+    display: none;
+  }
+
+  .sidebar-skill-row {
+    @apply flex items-center justify-between;
+    padding: 3px 10px 3px 18px;
+    font-size: 12px;
+    color: var(--vsc-fg);
+    cursor: pointer;
+  }
+
+  .sidebar-skill-row:hover {
+    background-color: var(--vsc-hover);
+  }
+
+  .sidebar-skill-link-btn {
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 11px;
+    border: 1px solid var(--vsc-border-strong);
+    color: var(--vsc-fg-muted);
+  }
+
+  .sidebar-skill-link-btn.linked {
+    color: #73c991;
+    border-color: rgba(115, 201, 145, 0.45);
+  }
+
   .image-preview-modal {
     height: auto;
     max-height: 85vh;

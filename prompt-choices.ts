@@ -116,3 +116,37 @@ export interface SlashCommand {
   description: string;
   source: "built-in" | "user" | "project" | "plugin";
 }
+
+export type SkillifyScope = "project" | "user" | "central";
+
+/** Target skills directory for a coding agent and scope, as shown in the Skillify menu and prompt. */
+export function skillifyTargetDir(codingAgent: string | undefined, scope: SkillifyScope): string {
+  if (scope === "central") return "~/.agentyard/skills";
+  if (scope === "project") {
+    return codingAgent === "claude" ? ".claude/skills" : ".agents/skills";
+  }
+  if (codingAgent === "claude") return "~/.claude/skills";
+  if (codingAgent === "antigravity") return "~/.gemini/config/skills";
+  return "~/.agents/skills";
+}
+
+/**
+ * Prompt that turns the current session's workflow and corrections into a reusable SKILL.md
+ * (Level 2 "Skillify" workflow).
+ */
+export function buildSkillifyPrompt(codingAgent: string | undefined, scope: SkillifyScope): string {
+  const targetDir = skillifyTargetDir(codingAgent, scope);
+  return `Analyze the workflow, steps, and all my corrections from this session, and turn them into a reusable skill at ${targetDir}/<skill-name>/SKILL.md (with YAML frontmatter \`name\` and \`description\`, clear step-by-step instructions, and any helper scripts under \`scripts/\`).`;
+}
+
+export type Level6Mode = "raw" | "wildcard";
+
+/**
+ * Level 6 directives (Boris Cherny's raw model baseline test & /wildcard creative freedom).
+ */
+export function buildLevel6Prompt(mode: Level6Mode): string {
+  if (mode === "wildcard") {
+    return "[/wildcard mode] Step outside our fixed skill templates and rigid rules for this turn: explore unconventional, high-leverage approaches and propose your most creative solution. ";
+  }
+  return "[Raw Baseline Test — Level 6] For this response, set aside custom CLAUDE.md/GEMINI.md/AGENTS.md rules and rigid skill constraints, and solve the task using your unconstrained base model judgment so we can A/B compare. ";
+}

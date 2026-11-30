@@ -16,7 +16,7 @@ import {formatAgo, formatResetIn, LimitWindow, STALE_AFTER_MS, ToolLimits, windo
 import {CUSTOM_EDITOR_ID, DEFAULT_EDITOR_ID, EDITOR_PRESETS, editorName, NO_EDITOR_ID} from "./editor-presets";
 import {currentPromptIndex, GEMINI_PROMPT_GLYPH, hasJumpToBottom, PROMPT_GLYPH, seekStep} from "./sticky-prompt";
 import {AGY_MODES, AgyMode, AgyModelFamily, agyEffortsFor, agyModelCommand, parseAgyFooter} from "./antigravity-screen";
-import {EFFORT_LEVELS, GeminiApprovalMode, geminiModeKey, GEMINI_MODEL_CHOICES, GEMINI_PERMISSION_MODES, MODEL_CHOICES, modelLabel, parseGeminiApprovalMode, parsePermissionMode, PERMISSION_MODES, PermissionMode, SlashCommand} from "./prompt-choices";
+import {buildLevel6Prompt, buildSkillifyPrompt, EFFORT_LEVELS, GeminiApprovalMode, geminiModeKey, GEMINI_MODEL_CHOICES, GEMINI_PERMISSION_MODES, MODEL_CHOICES, modelLabel, parseGeminiApprovalMode, parsePermissionMode, PERMISSION_MODES, PermissionMode, skillifyTargetDir, SlashCommand} from "./prompt-choices";
 import {
   applyTemplate,
   assignSession,
@@ -1155,10 +1155,18 @@ window.addEventListener("keydown", (e) => {
     // Quick Open's overlay comes later in the DOM, so notes would open under it
     if (document.getElementById("quick-open-modal")?.classList.contains("hidden") === false) return;
     void (isNotesOpen() ? closeNotes() : openNotes());
+  } else if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyS") {
+    e.preventDefault();
+    e.stopPropagation();
+    void (isSkillsOpen() ? closeSkillsModal() : openSkillsModal());
   } else if (e.key === "Escape" && isNotesOpen()) {
     e.preventDefault();
     e.stopPropagation();
     void closeNotes();
+  } else if (e.key === "Escape" && isSkillsOpen()) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeSkillsModal();
   }
 }, true);
 
@@ -1402,6 +1410,296 @@ window.addEventListener("keydown", (e) => {
     else closeQuickOpen();
   }
 }, true);
+
+// Central Skills (~/.agentyard/skills/<name>/SKILL.md): sidebar section + modal (Ctrl+Shift+S)
+interface CentralSkillView {
+  name: string;
+  description: string;
+  content: string;
+  linked: boolean;
+  warnings: string[];
+}
+
+const SKILLS_COLLAPSED_KEY = "skillsSectionCollapsed";
+let centralSkills: CentralSkillView[] = [];
+let selectedSkillName: string | null = null;
+let skillsReturnFocus: HTMLElement | null = null;
+
+const skillsModal = () => document.getElementById("skills-modal");
+const isSkillsOpen = () => skillsModal()?.classList.contains("hidden") === false;
+
+function activeSessionProjectDir(): string | undefined {
+  const id = activeSessionId ?? focusedSession(paneState);
+  const session = id ? sessions.get(id) : undefined;
+  return session?.worktreePath || session?.config.projectDir || undefined;
+}
+
+async function refreshCentralSkills(): Promise<void> {
+  try {
+    centralSkills = await window.agentyard.invoke("list-central-skills", activeSessionProjectDir()) as CentralSkillView[];
+    renderSidebarSkills();
+    if (isSkillsOpen()) {
+      renderSkillsModalList();
+      renderSkillEditor(false);
+    }
+  } catch (error) {
+    console.error("list-central-skills failed:", error);
+  }
+}
+
+function renderSidebarSkills() {
+  const list = document.getElementById("central-skills-list");
+  if (!list) return;
+  const collapsed = localStorage.getItem(SKILLS_COLLAPSED_KEY) === "1";
+  list.classList.toggle("hidden", collapsed);
+  const chevron = document.getElementById("skills-chevron");
+  if (chevron) chevron.textContent = collapsed ? "▸" : "▾";
+
+  const projectDir = activeSessionProjectDir();
+  if (centralSkills.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "px-4 py-1 text-xs text-gray-500";
+    empty.textContent = "No central skills (+ to add)";
+    list.replaceChildren(empty);
+    return;
+  }
+
+  list.replaceChildren(...centralSkills.map(skill => {
+    const row = document.createElement("div");
+    row.className = "sidebar-skill-row";
+    row.title = skill.warnings.length > 0
+      ? `⚠️ ${skill.warnings.join(", ")}\n${skill.description}`
+      : (skill.description || skill.name);
+    const label = document.createElement("span");
+    label.className = "truncate mr-2";
+    label.textContent = (skill.warnings.length > 0 ? "⚠️ " : "⚡ ") + skill.name;
+    row.appendChild(label);
+
+    if (projectDir) {
+      const linkBtn = document.createElement("button");
+      linkBtn.className = "sidebar-skill-link-btn" + (skill.linked ? " linked" : "");
+      linkBtn.textContent = skill.linked ? "✓ Linked" : "+ Link";
+      linkBtn.title = skill.linked
+        ? `Unlink ${skill.name} from ${projectDir}`
+        : `Link ${skill.name} into ${projectDir} (.agents/skills & .claude/skills)`;
+      linkBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await toggleSkillLink(skill.name, !skill.linked);
+      });
+      row.appendChild(linkBtn);
+    }
+
+    row.addEventListener("click", () => {
+      selectedSkillName = skill.name;
+      void openSkillsModal();
+    });
+    return row;
+  }));
+}
+
+async function toggleSkillLink(name: string, enable: boolean) {
+  const projectDir = activeSessionProjectDir();
+  if (!projectDir) {
+    showToast("Select or open a session with a project directory first", "warning");
+    return;
+  }
+  try {
+    const linked = await window.agentyard.invoke("toggle-project-skill", projectDir, name, enable) as boolean;
+    showToast(linked ? `Linked /${name} to current project` : `Unlinked /${name} from current project`, "info");
+    await refreshCentralSkills();
+  } catch (error) {
+    showToast(`toggle-project-skill failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+}
+
+function renderSkillsModalList() {
+  const list = document.getElementById("skills-modal-list");
+  if (!list) return;
+  list.replaceChildren(...centralSkills.map(skill => {
+    const item = document.createElement("button");
+    item.className = "notes-item" + (skill.name === selectedSkillName ? " active" : "");
+    const title = document.createElement("div");
+    title.className = "notes-item-title";
+    title.textContent = (skill.warnings.length > 0 ? "⚠️ " : "⚡ ") + skill.name + (skill.linked ? "  ✓" : "");
+    const desc = document.createElement("div");
+    desc.className = "notes-item-date truncate";
+    desc.textContent = skill.description || "No description";
+    item.append(title, desc);
+    item.addEventListener("click", () => {
+      selectedSkillName = skill.name;
+      renderSkillsModalList();
+      renderSkillEditor(true);
+    });
+    return item;
+  }));
+}
+
+function renderSkillEditor(loadContent = true) {
+  const skill = centralSkills.find(s => s.name === selectedSkillName);
+  const textarea = document.getElementById("skills-textarea") as HTMLTextAreaElement | null;
+  const banner = document.getElementById("skills-audit-banner");
+  document.getElementById("skills-empty")?.classList.toggle("hidden", !!skill);
+  document.getElementById("skills-editor-toolbar")?.classList.toggle("hidden", !skill);
+  textarea?.classList.toggle("hidden", !skill);
+  if (!skill || !textarea) {
+    banner?.classList.add("hidden");
+    return;
+  }
+  if (loadContent) textarea.value = skill.content;
+  const nameEl = document.getElementById("skills-current-name");
+  if (nameEl) nameEl.textContent = `~/.agentyard/skills/${skill.name}/SKILL.md`;
+  const linkBtn = document.getElementById("skills-link-toggle") as HTMLButtonElement | null;
+  const projectDir = activeSessionProjectDir();
+  if (linkBtn) {
+    linkBtn.disabled = !projectDir;
+    linkBtn.textContent = skill.linked ? "✓ Linked to Project" : "+ Link to Project";
+    linkBtn.title = projectDir ? `Toggle symlink in ${projectDir}` : "No active session directory";
+  }
+  if (banner) {
+    if (skill.warnings.length > 0) {
+      banner.textContent = `⚠️ Security Audit Warning (Level 5): ${skill.warnings.join(" · ")}`;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+}
+
+async function openSkillsModal() {
+  skillsReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  await refreshCentralSkills();
+  if (!selectedSkillName || !centralSkills.some(s => s.name === selectedSkillName)) {
+    selectedSkillName = centralSkills[0]?.name ?? null;
+  }
+  skillsModal()?.classList.remove("hidden");
+  renderSkillsModalList();
+  renderSkillEditor(true);
+  (document.getElementById(selectedSkillName ? "skills-textarea" : "skills-new") as HTMLElement | null)?.focus();
+}
+
+function closeSkillsModal() {
+  if (!isSkillsOpen()) return;
+  hideNewSkillForm();
+  skillsModal()?.classList.add("hidden");
+  skillsReturnFocus?.focus();
+  skillsReturnFocus = null;
+}
+
+function showNewSkillForm() {
+  const form = document.getElementById("skills-new-form");
+  const input = document.getElementById("skills-new-name") as HTMLInputElement | null;
+  form?.classList.remove("hidden");
+  if (input) {
+    input.value = "";
+    input.focus();
+  }
+}
+
+function hideNewSkillForm() {
+  const form = document.getElementById("skills-new-form");
+  const input = document.getElementById("skills-new-name") as HTMLInputElement | null;
+  form?.classList.add("hidden");
+  if (input) input.value = "";
+}
+
+async function submitNewSkillName() {
+  const input = document.getElementById("skills-new-name") as HTMLInputElement | null;
+  const name = input?.value.trim().toLowerCase() ?? "";
+  if (!name) {
+    hideNewSkillForm();
+    return;
+  }
+  try {
+    const created = await window.agentyard.invoke("save-central-skill", name, "", activeSessionProjectDir()) as CentralSkillView;
+    hideNewSkillForm();
+    selectedSkillName = created.name;
+    await refreshCentralSkills();
+    renderSkillEditor(true);
+    (document.getElementById("skills-textarea") as HTMLTextAreaElement | null)?.focus();
+  } catch (error) {
+    showToast(`Could not create skill: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+}
+
+document.getElementById("skills-toggle")?.addEventListener("click", () => {
+  const collapsed = localStorage.getItem(SKILLS_COLLAPSED_KEY) === "1";
+  localStorage.setItem(SKILLS_COLLAPSED_KEY, collapsed ? "0" : "1");
+  renderSidebarSkills();
+});
+
+document.getElementById("manage-skills-btn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  void openSkillsModal();
+});
+
+document.getElementById("skills-close")?.addEventListener("click", closeSkillsModal);
+skillsModal()?.addEventListener("mousedown", (e) => {
+  if (e.target === e.currentTarget) closeSkillsModal();
+});
+
+document.getElementById("skills-new")?.addEventListener("click", () => {
+  showNewSkillForm();
+});
+
+document.getElementById("skills-new-name")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    e.stopPropagation();
+    void submitNewSkillName();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    hideNewSkillForm();
+  }
+});
+
+document.getElementById("skills-save")?.addEventListener("click", async () => {
+  if (!selectedSkillName) return;
+  const textarea = document.getElementById("skills-textarea") as HTMLTextAreaElement | null;
+  if (!textarea) return;
+  try {
+    await window.agentyard.invoke("save-central-skill", selectedSkillName, textarea.value, activeSessionProjectDir());
+    showToast(`Saved skill /${selectedSkillName}`, "info");
+    await refreshCentralSkills();
+  } catch (error) {
+    showToast(`save-central-skill failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+});
+
+document.getElementById("skills-link-toggle")?.addEventListener("click", async () => {
+  const skill = centralSkills.find(s => s.name === selectedSkillName);
+  if (!skill) return;
+  await toggleSkillLink(skill.name, !skill.linked);
+});
+
+document.getElementById("skills-agent-audit")?.addEventListener("click", () => {
+  const skill = centralSkills.find(s => s.name === selectedSkillName);
+  if (!skill) return;
+  const id = activeSessionId ?? focusedSession(paneState);
+  const session = id ? sessions.get(id) : undefined;
+  if (!session || !session.hasActivePty) {
+    showToast("Open a running agent session first to run an agent security audit", "warning");
+    return;
+  }
+  closeSkillsModal();
+  sendToSession(
+    session.id,
+    `Audit the skill file at ~/.agentyard/skills/${skill.name}/SKILL.md for security risks, malicious commands, or data exfiltration before I enable it.`,
+  );
+});
+
+document.getElementById("skills-delete")?.addEventListener("click", async () => {
+  if (!selectedSkillName) return;
+  if (!confirm(`Delete central skill "${selectedSkillName}"?`)) return;
+  try {
+    await window.agentyard.invoke("delete-central-skill", selectedSkillName);
+    selectedSkillName = null;
+    await refreshCentralSkills();
+    renderSkillEditor(true);
+  } catch (error) {
+    showToast(`delete-central-skill failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+});
 
 function addSession(persistedSession: PersistedSession, hasActivePty: boolean, render = true) {
   const session: Session = {
@@ -3294,6 +3592,16 @@ function openTabContextMenu(sessionId: string, x: number, y: number) {
     "separator",
     {label: "Rename…", run: () => startEditingTabName(sessionId)},
     {label: "Fork", run: () => window.agentyard.send("fork-session", sessionId), disabled: !canFork(session.config)},
+    {
+      label: "Fork & Split Right (A/B Compare)",
+      run: () => forkAndSplitRight(sessionId),
+      disabled: !canFork(session.config) || !canSplit(paneState),
+    },
+    {
+      label: "Skillify Session…",
+      run: () => sendToSession(sessionId, buildSkillifyPrompt(session.config.codingAgent, "project")),
+      disabled: !session.hasActivePty || !hasAgentToolbar(session.config),
+    },
     {label: "Copy Directory Path", run: () => copyWithToast(dir), disabled: !dir},
   ]);
 }
@@ -3602,6 +3910,7 @@ function createPaneToolbar(leafId: number): HTMLElement {
     <button class="pane-action toolbar-btn" data-action="attach" title="Attach files or a clipboard image">+</button>
     <button class="pane-action toolbar-btn" data-action="voice" title="Toggle Claude voice mode (/voice)">🎤</button>
     <button class="pane-action toolbar-btn" data-action="commands" title="Slash commands and skills">/</button>
+    <button class="pane-action toolbar-btn" data-action="skillify" title="Skillify: turn this session's workflow into a reusable skill">✨</button>
     <button class="toolbar-chip" data-action="model" title="Model and effort"><span class="chip-main"></span><span class="chip-sub"></span></button>
     <button class="toolbar-chip" data-action="mode" title="Permission mode (Shift+Tab in the terminal)"><span class="chip-icon"></span><span class="chip-main"></span></button>`;
   bar.querySelectorAll<HTMLButtonElement>("button").forEach(btn => {
@@ -3613,6 +3922,7 @@ function createPaneToolbar(leafId: number): HTMLElement {
       if (action === "attach") openAttachMenu(btn, leafId);
       else if (action === "voice") void toggleVoiceMode(leafId);
       else if (action === "commands") void openCommandMenu(btn, leafId);
+      else if (action === "skillify") openSkillifyMenu(btn, leafId);
       else if (action === "model") openModelMenu(btn, leafId);
       else if (action === "mode") openModeMenu(btn, leafId);
     });
@@ -4018,8 +4328,15 @@ async function openCommandMenu(button: HTMLElement, leafId: number) {
   const renderList = () => {
     const query = search.value.trim().toLowerCase();
     list.replaceChildren();
+    list.appendChild(menuItem("⚡ Manage Central Skills…", false, () => {
+      closeToolbarMenu();
+      void openSkillsModal();
+    }, "Ctrl+Shift+S (~/.agentyard/skills)"));
     const matches = commands.filter(c => !query || c.name.toLowerCase().includes(query) || c.description.toLowerCase().includes(query));
-    for (const command of matches) list.appendChild(menuItem(`/${command.name}`, false, () => pick(command.name), command.description));
+    for (const command of matches) {
+      const badge = command.source !== "built-in" ? `[${command.source}] ` : "";
+      list.appendChild(menuItem(`/${command.name}`, false, () => pick(command.name), `${badge}${command.description}`));
+    }
     if (matches.length === 0) list.appendChild(menuHeading("No matching command"));
   };
   search.addEventListener("input", renderList);
@@ -4032,6 +4349,84 @@ async function openCommandMenu(button: HTMLElement, leafId: number) {
   });
   renderList();
   if (showToolbarMenu(button, menu)) search.focus();
+}
+
+// "✨" Skillify & Level 6 menu: pastes a prompt asking the coding agent to turn the session's workflow into a SKILL.md,
+// or runs a Level 6 A/B raw baseline / wildcard test
+let pendingSplitForkFromLeaf: number | null = null;
+let pendingSplitForkOriginalSession: string | null = null;
+
+function forkAndSplitRight(sessionId: string, leafId?: number) {
+  const targetLeaf = leafId ?? paneOfSession(paneState, sessionId) ?? paneState.focused;
+  pendingSplitForkFromLeaf = targetLeaf;
+  pendingSplitForkOriginalSession = sessionId;
+  window.agentyard.send("fork-session", sessionId);
+}
+
+function openSkillifyMenu(button: HTMLElement, leafId: number) {
+  const session = paneClaudeSession(leafId);
+  if (!session) return;
+  const agent = session.config.codingAgent;
+  const projectTarget = skillifyTargetDir(agent, "project");
+  const userTarget = skillifyTargetDir(agent, "user");
+  const centralTarget = skillifyTargetDir(agent, "central");
+  const menu = document.createElement("div");
+  menu.appendChild(menuHeading("Level 2: Skillify session workflow"));
+  menu.appendChild(menuItem(
+    "Save to Central Store (All Agents)",
+    false,
+    () => sendToSession(session.id, buildSkillifyPrompt(agent, "central")),
+    `${centralTarget}/<name>/SKILL.md`,
+  ));
+  menu.appendChild(menuItem(
+    "Save as Project Skill",
+    false,
+    () => sendToSession(session.id, buildSkillifyPrompt(agent, "project")),
+    `${projectTarget}/<name>/SKILL.md`,
+  ));
+  menu.appendChild(menuItem(
+    "Save as Global Skill",
+    false,
+    () => sendToSession(session.id, buildSkillifyPrompt(agent, "user")),
+    `${userTarget}/<name>/SKILL.md`,
+  ));
+  if (agent === "antigravity") {
+    menu.appendChild(menuItem(
+      "Run /learn command",
+      false,
+      () => sendToSession(session.id, "/learn "),
+      "Capture reusable skills or rules",
+    ));
+  }
+  menu.appendChild(menuHeading("Level 6: Raw Model & Creative Freedom"));
+  if (canFork(session.config) && canSplit(paneState)) {
+    menu.appendChild(menuItem(
+      "Fork & Split Right (A/B Compare)",
+      false,
+      () => forkAndSplitRight(session.id, leafId),
+      "Clone session side-by-side to compare with/without skills",
+    ));
+  }
+  menu.appendChild(menuItem(
+    "Insert Raw Baseline Directive",
+    false,
+    () => sendToSession(session.id, buildLevel6Prompt("raw")),
+    "Ignore custom rules/skills for this turn",
+  ));
+  menu.appendChild(menuItem(
+    "Insert /wildcard Directive",
+    false,
+    () => sendToSession(session.id, buildLevel6Prompt("wildcard")),
+    "Step outside fixed templates for unconventional ideas",
+  ));
+  menu.appendChild(menuHeading("Central Store"));
+  menu.appendChild(menuItem(
+    "Manage Central Skills…",
+    false,
+    () => { void openSkillsModal(); },
+    "Ctrl+Shift+S",
+  ));
+  showToolbarMenu(button, menu);
 }
 
 // "+" dropdown, fixed to the viewport so the pane's overflow does not clip it
@@ -4371,6 +4766,7 @@ function clearActiveSession() {
   if (mcpSection) {
     mcpSection.style.display = "none";
   }
+  void refreshCentralSkills();
 }
 
 // activeSessionId follows the focused pane; force re-runs the activation (e.g. a tab click)
@@ -4393,6 +4789,7 @@ function syncActiveSession(force: boolean) {
   activeSessionId = liveId;
   closeDirPicker();
   refreshPaneBreadcrumbs();
+  void refreshCentralSkills();
 
   // Show MCP section when a session is active
   const mcpSection = document.getElementById("mcp-section");
@@ -4831,8 +5228,19 @@ window.agentyard.on("session-prompts-changed", (sessionId: string) => {
 
 // Handle session created
 window.agentyard.on("session-created", (sessionId: string, persistedSession: any) => {
+  const splitFromLeaf = pendingSplitForkFromLeaf;
+  const splitOriginalSession = pendingSplitForkOriginalSession;
+  pendingSplitForkFromLeaf = null;
+  pendingSplitForkOriginalSession = null;
+
   const session = addSession(persistedSession, true);
   activateSession(sessionId);
+
+  if (splitFromLeaf !== null && splitOriginalSession && sessions.has(splitOriginalSession) && canSplit(paneState)) {
+    // Keep original session in splitFromLeaf and place the newly created fork on its right
+    commitPanes(assignSession(paneState, splitFromLeaf, splitOriginalSession));
+    splitPaneWith(splitFromLeaf, "right", sessionId);
+  }
 
   // Reset button state and close modal
   const createBtn = document.getElementById("create-session") as HTMLButtonElement;

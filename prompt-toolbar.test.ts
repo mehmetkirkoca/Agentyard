@@ -3,6 +3,8 @@ import * as os from "os";
 import * as path from "path";
 import {
   applyModelLines,
+  buildLevel6Prompt,
+  buildSkillifyPrompt,
   geminiModeKey,
   listAntigravitySlashCommands,
   listGeminiSlashCommands,
@@ -14,6 +16,7 @@ import {
   parseTomlDescription,
   readSessionModel,
   SessionModel,
+  skillifyTargetDir,
 } from "./prompt-toolbar";
 
 describe("parsePermissionMode", () => {
@@ -308,5 +311,31 @@ describe("listAntigravitySlashCommands", () => {
     const entries = listAntigravitySlashCommands({home}).filter(c => c.name === "plugin");
     expect(entries).toHaveLength(1);
     expect(entries[0].description).not.toBe("How to make plugins");
+  });
+});
+
+describe("buildSkillifyPrompt", () => {
+  it("picks the right project and user skill directories for each coding agent", () => {
+    expect(skillifyTargetDir("claude", "project")).toBe(".claude/skills");
+    expect(skillifyTargetDir("claude", "user")).toBe("~/.claude/skills");
+    expect(skillifyTargetDir("claude", "central")).toBe("~/.agentyard/skills");
+    expect(skillifyTargetDir("antigravity", "project")).toBe(".agents/skills");
+    expect(skillifyTargetDir("antigravity", "user")).toBe("~/.gemini/config/skills");
+    expect(skillifyTargetDir("gemini", "project")).toBe(".agents/skills");
+    expect(skillifyTargetDir("gemini", "user")).toBe("~/.agents/skills");
+  });
+
+  it("includes the target SKILL.md path and YAML frontmatter instructions", () => {
+    const claudeProject = buildSkillifyPrompt("claude", "project");
+    expect(claudeProject).toContain(".claude/skills/<skill-name>/SKILL.md");
+    expect(claudeProject).toContain("YAML frontmatter");
+
+    const agyUser = buildSkillifyPrompt("antigravity", "user");
+    expect(agyUser).toContain("~/.gemini/config/skills/<skill-name>/SKILL.md");
+  });
+
+  it("builds Level 6 raw baseline and wildcard directives", () => {
+    expect(buildLevel6Prompt("raw")).toContain("Raw Baseline Test");
+    expect(buildLevel6Prompt("wildcard")).toContain("/wildcard mode");
   });
 });
