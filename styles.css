@@ -2346,7 +2346,8 @@ body {
     @apply flex-1;
   }
 
-  .jobs-new-title {
+  /* Scoped so the later full-width .form-input rule does not win */
+  .jobs-header .jobs-new-title {
     width: 260px;
   }
 

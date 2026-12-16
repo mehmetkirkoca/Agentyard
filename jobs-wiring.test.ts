@@ -87,6 +87,14 @@ describe("Jobs modal wiring", () => {
     expect(source).toMatch(/e\.code === "KeyO"[\s\S]{0,300}isOtherModalOpen\("jobs-modal"\)[^;]*jobsOpening/);
   });
 
+  it("creates the job when + New job is clicked while the title input holds text", () => {
+    expect(source).toMatch(/getElementById\("jobs-new"\)\?\.addEventListener\("click"[\s\S]{0,300}classList\.contains\("hidden"\)[\s\S]{0,200}createJobFromInput\(\)[\s\S]{0,100}showJobsNewTitle\(\)/);
+  });
+
+  it("keeps the inline title input narrow despite the later full-width .form-input rule", () => {
+    expect(css).toMatch(/\.jobs-header \.jobs-new-title \{\s*width: 260px;/);
+  });
+
   it("closes on Escape, cancelling an open inline input first", () => {
     expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,600}jobs-new-title[\s\S]{0,600}closeJobs\(\)/);
   });

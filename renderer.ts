@@ -2580,7 +2580,12 @@ document.getElementById("jobs-filter-done")?.addEventListener("click", () => { s
 document.getElementById("jobs-filter-all")?.addEventListener("click", () => { setJobsFilter("all"); });
 document.getElementById("jobs-view-list")?.addEventListener("click", () => { setJobsView("list"); });
 document.getElementById("jobs-view-cards")?.addEventListener("click", () => { setJobsView("cards"); });
-document.getElementById("jobs-new")?.addEventListener("click", () => { showJobsNewTitle(); });
+// With the title input open and filled, the button creates the job like Enter does
+document.getElementById("jobs-new")?.addEventListener("click", () => {
+  const input = jobsNewTitleInput();
+  if (input && !input.classList.contains("hidden") && input.value.trim()) void createJobFromInput();
+  else showJobsNewTitle();
+});
 // Esc is handled by the capture-phase shortcut handler
 document.getElementById("jobs-new-title")?.addEventListener("keydown", (e) => {
   if (e.key !== "Enter") return;
