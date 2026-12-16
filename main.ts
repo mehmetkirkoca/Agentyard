@@ -15,7 +15,7 @@ import {buildClaudeCommand, buildHookSettings, buildPtyEnv, buildStatusLineComma
 import {buildGeminiCommand, ensureGeminiStatusExtension, isGeminiVoiceModeEnabled, readGeminiPromptsAndModel} from "./gemini-launch";
 import {adoptAgyConversation, AGY_STATUS_ENV, AgyPluginResult, agyPromptsOf, agySessionName, buildAgyCommand, createAgyWaitingDetector, ensureAgySnapBridge, ensureAgyStatusPlugin, filterAgyEvents, resolveAgyBinary, stripAnsi} from "./antigravity-launch";
 import {AGY_FALLBACK_MODELS, AgyModelFamily, groupAgyModels} from "./antigravity-screen";
-import {appHome, centralSessionsDir, claudeProjectFolder, hookSettingsPath, learnDir, limitsDir, statusFilePath, statusLineNextPath, statusLineScriptPath} from "./claude-paths";
+import {appHome, centralSessionsDir, claudeProjectFolder, hookSettingsPath, jobsDir, learnDir, limitsDir, statusFilePath, statusLineNextPath, statusLineScriptPath} from "./claude-paths";
 import {parseClaudeLimits, ToolLimits} from "./usage-limits";
 import {legacyUserDataDir, runDataMigration} from "./data-migration";
 import {buildEditorLaunch, DEFAULT_EDITOR_ID, editorEnv} from "./editor-launch";
@@ -35,6 +35,8 @@ import {assertNoteContent, assertNoteId, createNote, deleteNote, parseStoredNote
 import {deleteCentralSkill, listCentralSkills, saveCentralSkill, toggleProjectSkillLink} from "./skills-store";
 import {createConcept, deleteConcept, ensureLearnDir, INSTRUCTIONS_FILE, learnSignature, listLearn, readLearnFile, saveLearnFile} from "./learn-store";
 import {ASSISTANT_INSTRUCTIONS, assistantShellArgs, buildAssistantCommand, buildContextMessage, LearnContext, localDateStamp, ptySize, resolveLearnContext, toSingleLine} from "./learn-assistant";
+import {JOBS_SKILL, linkSessionToJob} from "./jobs-link";
+import {addJobItem, createJob, ensureJobsDir, jobsSignature, listJobs, toggleJobItem, unlinkSession} from "./jobs-store";
 import {isTerminalReportOnly, nextStatus, parseHookEvents, statusOnAppQuit, statusOnUserInput, statusOnView} from "./session-status";
 import {BRACKETED_PASTE_MODE_ENABLE, isTerminalReady} from "./terminal-utils";
 import {hasMcpListResult, mcpAddJsonCommand, mcpGetCommand, mcpRemoveCommand, parseMcpListOutput} from "./mcp-utils";
@@ -1425,6 +1427,22 @@ trustedIpc.handle("side-shell-start", (_event, sessionId: string, cols: number, 
   }
 });
 
+// Detached editor spawn shared by open-in-editor and jobs-open-file; resolves once the process started
+function spawnEditor(launch: {file: string; args: string[]}): Promise<{ok: true} | {ok: false; error: string}> {
+  return new Promise(resolve => {
+    try {
+      const child = spawn(launch.file, launch.args, {detached: true, stdio: "ignore", env: editorEnv(process.env)});
+      child.once("error", (error) => resolve({ok: false, error: `Opening ${launch.file} failed: ${error.message}`}));
+      child.once("spawn", () => {
+        child.unref();
+        resolve({ok: true});
+      });
+    } catch (error) {
+      resolve({ok: false, error: `Opening ${launch.file} failed: ${error instanceof Error ? error.message : String(error)}`});
+    }
+  });
+}
+
 // Pane breadcrumb: open the session's directory (its worktree when it has one) in the editor chosen
 // in Settings (a preset, or a custom command run without a shell)
 trustedIpc.handle("open-in-editor", async (_event, sessionId: string): Promise<{ok: true} | {ok: false; error: string}> => {
@@ -1444,18 +1462,7 @@ trustedIpc.handle("open-in-editor", async (_event, sessionId: string): Promise<{
     exists: p => fs.existsSync(p),
   });
   if (!launch.ok) return launch;
-  return new Promise(resolve => {
-    try {
-      const child = spawn(launch.file, launch.args, {detached: true, stdio: "ignore", env: editorEnv(process.env)});
-      child.once("error", (error) => resolve({ok: false, error: `Opening ${launch.file} failed: ${error.message}`}));
-      child.once("spawn", () => {
-        child.unref();
-        resolve({ok: true});
-      });
-    } catch (error) {
-      resolve({ok: false, error: `Opening ${launch.file} failed: ${error instanceof Error ? error.message : String(error)}`});
-    }
-  });
+  return spawnEditor(launch);
 });
 
 trustedIpc.on("side-shell-input", (_event, sessionId: string, data: string) => {
@@ -1632,6 +1639,14 @@ trustedIpc.on("delete-session", async (_event, sessionId: string) => {
 
   // Remove from store. Re-read: sync, status and rename may have saved while git cleanup ran.
   savePersistedSessions(getPersistedSessions().filter(s => s.id !== sessionId));
+
+  // A deleted session must not stay listed under its job
+  try {
+    unlinkSession(jobsDir(), sessionId);
+  } catch (error) {
+    console.error(`Unlinking deleted session ${sessionId} from its job in ${jobsDir()} failed:`, error);
+  }
+  sendJobsChanged();
 
   mainWindow.webContents.send("session-deleted", sessionId);
 });
@@ -2184,6 +2199,137 @@ trustedIpc.handle("delete-central-skill", (_event, name: unknown) => {
 trustedIpc.handle("toggle-project-skill", (_event, projectDir: unknown, name: unknown, enable: unknown) => {
   if (typeof projectDir !== "string" || projectDir === "") throw new Error("projectDir is required");
   return toggleProjectSkillLink(appHome(), projectDir, name, !!enable);
+});
+
+// Jobs (Ctrl+Shift+O): Markdown checklists in ~/.agentyard/jobs/. The watcher starts with the window and
+// lives for the app's lifetime (the sidebar shows progress). Decisions live in jobs-store.ts / jobs-link.ts.
+let jobsWatcher: fs.FSWatcher | null = null;
+let jobsPollTimer: NodeJS.Timeout | null = null;
+let jobsDebounceTimer: NodeJS.Timeout | null = null;
+let jobsLastSignature = "";
+const JOBS_POLL_INTERVAL_MS = 5000;
+const JOBS_DEBOUNCE_MS = 150;
+
+function readyJobsDir(): string {
+  const dir = jobsDir();
+  ensureJobsDir(dir);
+  return dir;
+}
+
+function sendJobsChanged(): void {
+  try {
+    jobsLastSignature = jobsSignature(jobsDir());
+  } catch (error) {
+    console.error(`Reading the jobs folder ${jobsDir()} failed:`, error);
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("jobs-changed");
+}
+
+function pollJobs(): void {
+  try {
+    if (jobsSignature(jobsDir()) !== jobsLastSignature) sendJobsChanged();
+  } catch (error) {
+    console.error(`Polling the jobs folder ${jobsDir()} failed:`, error);
+  }
+}
+
+function startJobsWatch(): void {
+  if (jobsPollTimer) return;
+  const dir = readyJobsDir();
+  jobsLastSignature = jobsSignature(dir);
+  try {
+    const watcher = fs.watch(dir, {recursive: true}, (_eventType, filename) => {
+      // Dotfiles are the store's temp files; the rename that follows reports the real name
+      if (filename && path.basename(filename.toString()).startsWith(".")) return;
+      if (jobsDebounceTimer) clearTimeout(jobsDebounceTimer);
+      jobsDebounceTimer = setTimeout(() => {
+        jobsDebounceTimer = null;
+        sendJobsChanged();
+      }, JOBS_DEBOUNCE_MS);
+    });
+    jobsWatcher = watcher;
+    watcher.on("error", error => {
+      console.error(`Jobs watcher error for ${dir}; polling only:`, error);
+      watcher.close();
+      if (jobsWatcher === watcher) jobsWatcher = null;
+    });
+  } catch (error) {
+    console.error(`Watching ${dir} failed; polling only:`, error);
+  }
+  // fs.watch can miss events (renames, some filesystems)
+  jobsPollTimer = setInterval(pollJobs, JOBS_POLL_INTERVAL_MS);
+}
+
+// Runs a jobs handler body; failures name the channel and folder, and a successful write tells the
+// renderer right away instead of waiting for the watcher debounce.
+function jobsHandler<T>(channel: string, write: boolean, body: (dir: string) => T): T {
+  const dir = jobsDir();
+  let result: T;
+  try {
+    result = body(readyJobsDir());
+  } catch (error) {
+    throw new Error(`${channel} failed in ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (write) sendJobsChanged();
+  return result;
+}
+
+trustedIpc.handle("jobs-list", () => jobsHandler("jobs-list", false, dir => ({jobs: listJobs(dir)})));
+
+trustedIpc.handle("jobs-create", (_event, title: unknown) =>
+  jobsHandler("jobs-create", true, dir => createJob(dir, title, localDateStamp(new Date()))));
+
+trustedIpc.handle("jobs-toggle-item", (_event, slug: unknown, text: unknown, done: unknown, line: unknown) =>
+  jobsHandler("jobs-toggle-item", true, dir => toggleJobItem(dir, slug, text, done, line)));
+
+trustedIpc.handle("jobs-add-item", (_event, slug: unknown, text: unknown) =>
+  jobsHandler("jobs-add-item", true, dir => addJobItem(dir, slug, text)));
+
+trustedIpc.handle("jobs-link-session", (_event, slug: unknown, sessionId: unknown) =>
+  jobsHandler("jobs-link-session", true, dir => {
+    const sessions = getPersistedSessions();
+    if (!isKnownSessionId(sessionId, new Set(sessions.map(s => s.id)))) throw new Error(`Unknown session: ${String(sessionId)}`);
+    const session = sessions.find(s => s.id === sessionId)!;
+    return linkSessionToJob(dir, slug, {
+      id: session.id,
+      projectDir: session.worktreePath || session.config.projectDir,
+      status: session.status,
+    }, {
+      linkSkill: projectDir => { toggleProjectSkillLink(appHome(), projectDir, JOBS_SKILL, true); },
+      writeToPty: (id, data) => {
+        const ptyProcess = activePtyProcesses.get(id);
+        if (!ptyProcess) return false;
+        ptyProcess.write(data);
+        return true;
+      },
+    });
+  }));
+
+trustedIpc.handle("jobs-unlink-session", (_event, sessionId: unknown) =>
+  jobsHandler("jobs-unlink-session", true, dir => {
+    if (typeof sessionId !== "string") throw new Error("Session id must be a string");
+    unlinkSession(dir, sessionId);
+  }));
+
+trustedIpc.handle("jobs-open-file", async (_event, slug: unknown): Promise<{ok: true} | {ok: false; error: string}> => {
+  try {
+    const job = jobsHandler("jobs-open-file", false, dir => listJobs(dir).find(j => j.slug === slug));
+    if (!job) return {ok: false, error: `Job not found: ${String(slug)}`};
+    const settings = (store as any).get("terminalSettings") ?? {};
+    const launch = buildEditorLaunch({
+      editorId: typeof settings.editor === "string" ? settings.editor : DEFAULT_EDITOR_ID,
+      customCommand: typeof settings.editorCommand === "string" ? settings.editorCommand : "",
+      dir: job.file,
+      pathEnv: process.env.PATH,
+      platform: os.platform(),
+      home: os.homedir(),
+      exists: p => fs.existsSync(p),
+    });
+    if (!launch.ok) return launch;
+    return await spawnEditor(launch);
+  } catch (error) {
+    return {ok: false, error: error instanceof Error ? error.message : String(error)};
+  }
 });
 
 // Learn (Ctrl+Shift+L): the file store in ~/.agentyard/learn/, a watcher while the modal is open and
@@ -2744,6 +2890,11 @@ const createWindow = () => {
 
   hardenNavigation(mainWindow.webContents);
   mainWindow.loadURL(INDEX_HTML_URL);
+  try {
+    startJobsWatch();
+  } catch (error) {
+    console.error(`Starting the jobs watcher on ${jobsDir()} failed:`, error);
+  }
 
   // Load persisted sessions once window is ready
   mainWindow.webContents.on("did-finish-load", () => {

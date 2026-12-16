@@ -45,7 +45,7 @@ let tmpCounter = 0;
 // Writes next to the target, so a reader never sees a half-written file.
 // Default: rename over the target. exclusive: link the temp file in place, which never
 // replaces an existing target; returns false (and writes nothing) when the target exists.
-function writeAtomic(file: string, content: string, exclusive = false): boolean {
+export function writeAtomic(file: string, content: string, exclusive = false): boolean {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${++tmpCounter}.tmp`);
   try {
     fs.writeFileSync(tmp, content, "utf8");

@@ -72,3 +72,10 @@ export function statusLineNextPath(sessionUuid: string, home: string = os.homedi
 export function learnDir(home: string = os.homedir()): string {
   return path.join(appHome(home), "learn");
 }
+
+/**
+ * Jobs (Markdown checklist files): <home>/.agentyard/jobs
+ */
+export function jobsDir(home: string = os.homedir()): string {
+  return path.join(appHome(home), "jobs");
+}

@@ -1,0 +1,305 @@
+import * as fs from "fs";
+import * as path from "path";
+
+const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+const source = fs.readFileSync(path.join(__dirname, "renderer.ts"), "utf8");
+const css = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
+const mainSource = fs.readFileSync(path.join(__dirname, "main.ts"), "utf8");
+
+const mainHandler = (channel: string) => {
+  const start = mainSource.indexOf(`trustedIpc.${channel === "delete-session" ? "on" : "handle"}("${channel}"`);
+  if (start < 0) return "";
+  const end = mainSource.indexOf("\n});", start);
+  const endAlt = mainSource.indexOf("\n  }));", start);
+  const stop = [end, endAlt].filter(i => i > start).sort((a, b) => a - b)[0] ?? mainSource.length;
+  return mainSource.slice(start, stop);
+};
+
+const jobsBlock = () => {
+  const start = source.indexOf("// Jobs modal (Ctrl+Shift+O)");
+  const end = source.indexOf("// End of Jobs modal");
+  return start >= 0 && end > start ? source.slice(start, end) : "";
+};
+
+describe("Jobs modal wiring", () => {
+  const buttons = [
+    "jobs-close", "jobs-filter-active", "jobs-filter-waiting", "jobs-filter-done", "jobs-filter-all",
+    "jobs-view-list", "jobs-view-cards", "jobs-new", "jobs-item-add", "jobs-open-file", "jobs-section-open",
+  ];
+  const inputs = ["jobs-new-title", "jobs-item-input"];
+
+  it("has every Jobs element id in index.html", () => {
+    for (const id of [...buttons, ...inputs, "jobs-modal", "jobs-list", "jobs-detail", "jobs-empty"]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+  });
+
+  it.each(buttons)("#%s is a button", (id) => {
+    expect(html).toMatch(new RegExp(`<button\\b[^>]*\\bid="${id}"`));
+  });
+
+  it.each(inputs)("#%s is an input", (id) => {
+    expect(html).toMatch(new RegExp(`<input\\b[^>]*\\bid="${id}"`));
+  });
+
+  it("finds no Jobs button or input without a wiring assertion", () => {
+    const found = [...html.matchAll(/<(?:button|input|select|textarea)\b[^>]*\bid="(jobs-[a-z-]+)"/g)].map(m => m[1]);
+    expect(found.sort()).toEqual([...buttons, ...inputs].sort());
+  });
+
+  it.each(buttons)("renderer.ts attaches a click listener to #%s", (id) => {
+    expect(source).toContain(`getElementById("${id}")?.addEventListener("click"`);
+  });
+
+  it.each(inputs)("renderer.ts attaches the keydown handler to #%s by literal id", (id) => {
+    expect(source).toContain(`getElementById("${id}")?.addEventListener("keydown"`);
+  });
+
+  it("lists the keyboard hints in the footer", () => {
+    const start = html.indexOf('<div class="jobs-footer">');
+    const footer = html.slice(start, html.indexOf("</div>", start));
+    const text = footer.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+    expect(text).toContain("↑ ↓ move · Alt+↑ ↓ reorder · Space checklist · Enter open session · Esc close");
+  });
+
+  it("uses the shared modal overlay and starts hidden", () => {
+    expect(html).toMatch(/<div id="jobs-modal" class="modal-overlay hidden"/);
+  });
+
+  it("has a delimited Jobs block without blocking dialogs or innerHTML", () => {
+    const block = jobsBlock();
+    expect(block.length).toBeGreaterThan(1000);
+    expect(block).not.toMatch(/\b(prompt|confirm|alert)\(/);
+    expect(block).not.toContain("innerHTML");
+  });
+
+  it("exposes the functions later tasks call", () => {
+    const block = jobsBlock();
+    expect(block).toMatch(/async function openJobs\(selectSlug\?: string\): Promise<void>/);
+    expect(block).toMatch(/function closeJobs\(\): void/);
+    expect(block).toMatch(/function isJobsOpen\(\): boolean/);
+    expect(block).toMatch(/async function refreshJobs\(\): Promise<void>/);
+    expect(block).toMatch(/function jobsOrder\(\): string\[\]/);
+  });
+
+  it("opens and closes from a capture-phase Ctrl+Shift+O handler, blocked by other dialogs", () => {
+    expect(source).toMatch(/e\.code === "KeyO"[\s\S]{0,300}(openJobs|closeJobs)\(/);
+    expect(source).toMatch(/e\.code === "KeyO"[\s\S]{0,300}isOtherModalOpen\("jobs-modal"\)[^;]*jobsOpening/);
+  });
+
+  it("closes on Escape, cancelling an open inline input first", () => {
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,600}jobs-new-title[\s\S]{0,600}closeJobs\(\)/);
+  });
+
+  it("keeps Notes and Skills from opening over Jobs", () => {
+    expect(source).toMatch(/e\.code === "KeyN"[\s\S]{0,300}if \(isJobsOpen\(\)\) return;/);
+    expect(source).toMatch(/e\.code === "KeyS"[\s\S]{0,200}if \(isJobsOpen\(\)\) return;/);
+  });
+
+  it("shows the modal before awaiting the list", () => {
+    expect(jobsBlock()).toMatch(/async function openJobs[\s\S]{0,900}classList\.remove\("hidden"\)[\s\S]{0,200}await refreshJobs\(\)/);
+  });
+
+  it("uses English interface text", () => {
+    const both = html + source;
+    for (const text of [
+      "Jobs", "Active", "Needs approval", "Done", "All", "List", "Cards", "+ New job", "Add an item…", "Add",
+      "Open", "Next item", "Sessions", "No jobs match this filter.",
+    ]) {
+      expect(both).toContain(text);
+    }
+    expect(jobsBlock()).toContain("active · ");
+    expect(jobsBlock()).toContain(" need approval");
+  });
+
+  it("refreshes on jobs-changed", () => {
+    expect(source).toMatch(/window\.agentyard\.on\("jobs-changed", \(\) => \{\s*void refreshJobs\(\);/);
+  });
+
+  it("calls the Task 3 channels", () => {
+    const block = jobsBlock();
+    for (const channel of ["jobs-list", "jobs-create", "jobs-toggle-item", "jobs-add-item", "jobs-open-file"]) {
+      expect(block).toContain(`invoke("${channel}"`);
+    }
+  });
+
+  it("sends the item's line with a toggle so duplicates flip the clicked one", () => {
+    const block = jobsBlock();
+    expect(block).toMatch(/toggleJobsItem\(view\.job\.slug, item\.text, box\.checked, item\.line\)/);
+    expect(block).toMatch(/async function toggleJobsItem\(slug: string, text: string, done: boolean, line: number\)/);
+    expect(block).toContain('invoke("jobs-toggle-item", slug, text, done, line)');
+    expect(mainHandler("jobs-toggle-item")).toMatch(/\(_event, slug: unknown, text: unknown, done: unknown, line: unknown\)[\s\S]*toggleJobItem\(dir, slug, text, done, line\)/);
+  });
+
+  it("reloads and tells the user when a toggle meets a changed file", () => {
+    expect(jobsBlock()).toMatch(/reload[\s\S]{0,200}await refreshJobs\(\)[\s\S]{0,100}showToast\("The job file changed; reloaded"/);
+  });
+
+  it("opens a session like the sidebar row click, after closing the modal", () => {
+    expect(jobsBlock()).toMatch(/closeJobs\(\);\s*handleSessionClick\([a-zA-Z.]+\);/);
+    expect(jobsBlock()).not.toMatch(/switchToSession\(/);
+  });
+
+  it("reads the order and the view from localStorage", () => {
+    const block = jobsBlock();
+    expect(block).toContain('"jobsOrder"');
+    expect(block).toContain('"jobsView"');
+    expect(block).toMatch(/mergeOrder\(/);
+    expect(source).toMatch(/import \{[^}]*\bjobLabel\b[^}]*\bjobProgress\b[^}]*\bmergeOrder\b[^}]*\} from "\.\/jobs-model"/);
+    expect(source).toMatch(/import type \{[^}]*\bJobSummary\b[^}]*\} from "\.\/jobs-store"/);
+  });
+
+  it("colours session dots with the sidebar status classes", () => {
+    expect(jobsBlock()).toContain("indicatorStatusClass(");
+    expect(jobsBlock()).toContain("session-indicator");
+  });
+
+  it("re-renders the open modal when a session's status indicator changes", () => {
+    const start = source.indexOf("function refreshSessionIndicator(");
+    const fn = source.slice(start, source.indexOf("\n}\n", start));
+    expect(fn).toMatch(/if \(!root && isJobsOpen\(\)\) renderJobs\(\);/);
+    // The status hook path goes through it
+    expect(source).toMatch(/session\.status = status;[\s\S]{0,600}refreshSessionIndicator\(sessionId\);/);
+  });
+
+  describe("ordering and keyboard", () => {
+    it("makes rows and cards draggable and wires the drag events", () => {
+      const block = jobsBlock();
+      expect(block).toMatch(/draggable = true|setAttribute\("draggable", "true"\)/);
+      for (const ev of ["dragstart", "dragover", "drop", "dragend"]) expect(block).toContain(`"${ev}"`);
+      expect(block).toContain("jobs-drop-before");
+      expect(block).toContain("jobs-drop-after");
+      expect(block).toContain("jobs-dragging");
+    });
+
+    it("reorders through the full order with moveInOrder and persists it", () => {
+      const block = jobsBlock();
+      expect(block).toMatch(/moveInOrder\(jobsOrder\(\)/);
+      expect(block).toMatch(/localStorage\.setItem\((JOBS_ORDER_KEY|"jobsOrder"),/);
+      expect(block).toMatch(/function saveJobsOrder\(order: string\[\]\)/);
+      expect(block).toMatch(/localStorage\.setItem\((JOBS_VIEW_KEY|"jobsView"),/);
+    });
+
+    it("handles keys on #jobs-list, not on window, and ignores inputs", () => {
+      const block = jobsBlock();
+      expect(block).toMatch(/getElementById\("jobs-list"\)\?\.addEventListener\("keydown"/);
+      expect(block).not.toMatch(/window\.addEventListener\("keydown"/);
+      expect(block).toMatch(/instanceof HTMLInputElement \|\| [a-z.]+ instanceof HTMLTextAreaElement/);
+    });
+
+    it("moves the selected job with Alt+arrows and the selection with plain arrows", () => {
+      const block = jobsBlock();
+      expect(block).toMatch(/e\.altKey[\s\S]{0,400}ArrowUp|ArrowUp[\s\S]{0,400}e\.altKey/);
+      for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]) expect(block).toContain(`"${key}"`);
+    });
+
+    it("Space focuses the first checkbox and Enter opens the most recently active session", () => {
+      const block = jobsBlock();
+      expect(block).toMatch(/e\.key === " "/);
+      expect(block).toContain('#jobs-detail input[type="checkbox"]');
+      expect(block).toMatch(/e\.key === "Enter"/);
+      expect(block).toContain("meta.lastActivity");
+      expect(block).toMatch(/closeJobs\(\);\s*handleSessionClick\(/);
+    });
+
+    it("resets the drag state from document-level dragend and drop, not from renderJobs", () => {
+      const block = jobsBlock();
+      const reset = /function resetJobsDrag\(\)[^{]*\{([\s\S]*?)\n\}/.exec(block);
+      expect(reset).not.toBeNull();
+      expect(reset![1]).toContain("jobsDragSlug = null;");
+      expect(reset![1]).toContain("clearJobsDropMarks();");
+      expect(reset![1]).toContain("jobs-dragging");
+      expect(block).toContain('document.addEventListener("dragend", resetJobsDrag)');
+      expect(block).toContain('document.addEventListener("drop", resetJobsDrag)');
+      const render = block.slice(block.indexOf("function renderJobs("));
+      const renderBody = render.slice(0, render.indexOf("\n}\n"));
+      expect(renderBody).not.toContain("jobsDragSlug = null");
+      expect(renderBody).not.toContain("resetJobsDrag");
+    });
+
+    it("styles the drop lines and the dragged item", () => {
+      expect(css).toMatch(/\.jobs-drop-before/);
+      expect(css).toMatch(/\.jobs-drop-after/);
+      expect(css).toMatch(/\.jobs-dragging \{[^}]*opacity: 0\.4/);
+    });
+  });
+
+  it("styles the list row with 6px vertical padding and a 4px bar", () => {
+    expect(css).toMatch(/\.jobs-row \{[^}]*padding: 6px/);
+    expect(css).toMatch(/\.jobs-row \.jobs-bar \{[^}]*height: 4px/);
+  });
+});
+
+describe("Jobs sidebar section wiring", () => {
+  const sidebarBlock = () => {
+    const start = source.indexOf("// Jobs sidebar section");
+    const end = source.indexOf("// End of Jobs sidebar section");
+    return start >= 0 && end > start ? source.slice(start, end) : "";
+  };
+
+  it("has the section markup after the skills section", () => {
+    for (const id of ["jobs-section", "jobs-toggle", "jobs-chevron", "jobs-section-open", "jobs-sidebar-list"]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html.indexOf('id="jobs-section"')).toBeGreaterThan(html.indexOf('id="skills-section"'));
+  });
+
+  it("attaches the toggle and opens the modal from +", () => {
+    expect(source).toContain('getElementById("jobs-toggle")?.addEventListener("click"');
+    expect(source).toMatch(/getElementById\("jobs-section-open"\)\?\.addEventListener\("click"[\s\S]{0,120}openJobs\(\)/);
+    expect(source).toContain('"jobsCollapsed"');
+  });
+
+  it("renders rows with Link / Linked and the link IPC calls", () => {
+    const block = sidebarBlock();
+    expect(block.length).toBeGreaterThan(500);
+    expect(block).toContain('"+ Link"');
+    expect(block).toContain('"✓ Linked"');
+    expect(block).toContain('invoke("jobs-link-session"');
+    expect(block).toContain('invoke("jobs-unlink-session"');
+    expect(block).toContain("jobsOrder()");
+    expect(block).toContain("openJobs(job.slug)");
+    expect(block).not.toContain("innerHTML");
+  });
+
+  it("uses the exact toast texts", () => {
+    const block = sidebarBlock();
+    expect(block).toContain("`Linked to \"${");
+    expect(block).toContain(" — notice left in the prompt, press Enter to send");
+    expect(block).toContain("`Unlinked from \"${");
+    expect(block).toMatch(/skillError[\s\S]{0,120}"warning"/);
+  });
+
+  it("re-renders the sidebar wherever the active session changes", () => {
+    expect(source).toMatch(/function clearActiveSession\(\) \{[\s\S]*?renderSidebarJobs\(\);[\s\S]*?\n\}/);
+    expect(source).toMatch(/function syncActiveSession\([\s\S]*?renderSidebarJobs\(\);/);
+  });
+
+  it("shares the modal's jobs cache: refreshJobs feeds the sidebar and runs at startup", () => {
+    expect(source).toMatch(/async function refreshJobs\(\): Promise<void> \{[\s\S]*?renderSidebarJobs\(\);/);
+    expect(source).toMatch(/^void refreshJobs\(\);/m);
+    expect(sidebarBlock()).not.toContain('invoke("jobs-list"');
+  });
+
+  it("keeps the latest slug requested while an open is in progress", () => {
+    const block = jobsBlock();
+    expect(block).toContain("jobsPendingSlug");
+    expect(block).toMatch(/if \(jobsOpening\) \{[\s\S]{0,200}jobsPendingSlug = selectSlug/);
+  });
+
+  it("styles the job rows", () => {
+    expect(css).toContain(".sidebar-job-row");
+  });
+});
+
+describe("Jobs main-process wiring", () => {
+  it("unlinks a deleted session from its job, logs a failure, then tells the renderer", () => {
+    const handler = mainHandler("delete-session");
+    expect(handler).toMatch(/try \{\s*unlinkSession\(jobsDir\(\), sessionId\);\s*\} catch \(error\) \{\s*console\.error\([\s\S]{0,200}\}\s*sendJobsChanged\(\);/);
+    expect(handler.indexOf("unlinkSession(")).toBeGreaterThan(handler.indexOf("savePersistedSessions("));
+  });
+
+  it("passes the session status to linkSessionToJob so no notice is pasted over an approval prompt", () => {
+    expect(mainHandler("jobs-link-session")).toMatch(/linkSessionToJob\([\s\S]*status: session\.status/);
+  });
+});

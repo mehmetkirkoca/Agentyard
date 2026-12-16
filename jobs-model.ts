@@ -1,0 +1,189 @@
+import {slugify} from "./learn-model";
+import {SessionStatus} from "./types";
+
+export interface JobItem { text: string; done: boolean; line: number }
+export interface ParsedJob { title: string; created?: string; sessions: string[]; items: JobItem[] }
+export type JobLabel = "Needs approval" | "Done" | "Running" | "Unseen" | "Paused";
+
+const MAX_TITLE_LENGTH = 200;
+const MAX_ITEM_LENGTH = 500;
+const MAX_TOGGLE_TEXT_LENGTH = 10_000;
+const ITEM_RE = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/;
+
+const eolOf = (content: string): string => (content.includes("\r\n") ? "\r\n" : "\n");
+const splitLines = (content: string): string[] => content.split(/\r?\n/);
+
+// Index of the closing "---" line when the content starts with a frontmatter block, else -1.
+function frontmatterEnd(lines: string[]): number {
+  if (lines[0]?.replace(/^﻿/, "").trimEnd() !== "---") return -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trimEnd() === "---") return i;
+  }
+  return -1;
+}
+
+// Index of the first "## " heading after the frontmatter, or lines.length when there is none.
+function notesStart(lines: string[], from: number): number {
+  for (let i = from; i < lines.length; i++) {
+    if (lines[i].startsWith("## ")) return i;
+  }
+  return lines.length;
+}
+
+// YAML-style values may be quoted by hand or by an agent: one surrounding pair of ' or " is dropped.
+function unquote(value: string): string {
+  const m = /^(["'])([\s\S]*)\1$/.exec(value);
+  return m ? m[2] : value;
+}
+
+function parseList(value: string): string[] {
+  const m = /^\[([^\]]*)\]/.exec(value.trim());
+  if (!m) return [];
+  return m[1].split(",").map(s => unquote(s.trim()).trim()).filter(Boolean);
+}
+
+export function parseJob(content: string, fallbackTitle: string): ParsedJob {
+  const lines = splitLines(content);
+  const fmEnd = frontmatterEnd(lines);
+  const fm: Record<string, string> = {};
+  for (let i = 1; i < fmEnd; i++) {
+    const m = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(lines[i]);
+    if (m) fm[m[1]] = unquote(m[2].trim());
+  }
+  const bodyStart = fmEnd + 1;
+  const end = notesStart(lines, bodyStart);
+  let heading: string | undefined;
+  for (let i = bodyStart; i < lines.length; i++) {
+    const m = /^#\s+(.+)$/.exec(lines[i]);
+    if (m) { heading = m[1].trim(); break; }
+  }
+  const items: JobItem[] = [];
+  for (let i = bodyStart; i < end; i++) {
+    const m = ITEM_RE.exec(lines[i]);
+    if (m) items.push({text: m[2].trim(), done: m[1] !== " ", line: i});
+  }
+  return {
+    title: fm.title || heading || fallbackTitle,
+    created: fm.created || undefined,
+    sessions: parseList(fm.sessions ?? ""),
+    items,
+  };
+}
+
+export function jobProgress(items: JobItem[]): {done: number; total: number; pct: number} {
+  const total = items.length;
+  const done = items.filter(i => i.done).length;
+  return {done, total, pct: total === 0 ? 0 : Math.round((done / total) * 100)};
+}
+
+export function jobLabel(items: JobItem[], statuses: (SessionStatus | undefined)[]): JobLabel {
+  if (statuses.includes(SessionStatus.WAITING)) return "Needs approval";
+  if (items.length > 0 && items.every(i => i.done)) return "Done";
+  if (statuses.includes(SessionStatus.RUNNING)) return "Running";
+  if (statuses.includes(SessionStatus.DONE)) return "Unseen";
+  return "Paused";
+}
+
+// `line` is where the item was when the user saw it: preferred while it still holds that text, so
+// ticking one of two items with the same text flips the right one; otherwise the text is searched.
+// Returns null when no item has that text; the content unchanged when it is already in the target state.
+export function setItemDone(content: string, text: string, done: boolean, line?: number): string | null {
+  const lines = splitLines(content);
+  const parsed = parseJob(content, "");
+  const wanted = text.trim();
+  const atLine = parsed.items.find(i => i.line === line && i.text === wanted);
+  if (atLine && atLine.done === done) return content;
+  const matches = parsed.items.filter(i => i.text === wanted);
+  if (matches.length === 0) return null;
+  const target = atLine ?? matches.find(i => i.done !== done);
+  if (!target) return content;
+  lines[target.line] = lines[target.line].replace(/\[[ xX]\]/, done ? "[x]" : "[ ]");
+  return lines.join(eolOf(content));
+}
+
+export function addItem(content: string, text: string): string {
+  const eol = eolOf(content);
+  const lines = splitLines(content);
+  const newLine = `- [ ] ${text}`;
+  const {items} = parseJob(content, "");
+  if (items.length > 0) {
+    lines.splice(items[items.length - 1].line + 1, 0, newLine);
+    return lines.join(eol);
+  }
+  const fmEnd = frontmatterEnd(lines);
+  const heading = notesStart(lines, fmEnd + 1);
+  if (heading < lines.length) {
+    // Keep a blank line between the new item and the heading when the heading was preceded by one.
+    const blankBefore = heading > 0 && lines[heading - 1].trim() === "";
+    lines.splice(heading, 0, newLine, ...(blankBefore ? [""] : []));
+    return lines.join(eol);
+  }
+  if (lines[lines.length - 1] === "" && lines.length > 1) lines.splice(lines.length - 1, 0, newLine);
+  else lines.push(newLine);
+  return lines.join(eol);
+}
+
+export function setSessions(content: string, sessions: string[]): string {
+  const eol = eolOf(content);
+  const line = `sessions: [${sessions.join(", ")}]`;
+  const lines = splitLines(content);
+  const fmEnd = frontmatterEnd(lines);
+  if (fmEnd < 0) return ["---", line, "---"].join(eol) + eol + content;
+  for (let i = 1; i < fmEnd; i++) {
+    if (/^sessions\s*:/.test(lines[i])) {
+      lines[i] = line;
+      return lines.join(eol);
+    }
+  }
+  lines.splice(fmEnd, 0, line);
+  return lines.join(eol);
+}
+
+export function jobTemplate(title: string, created: string): string {
+  return ["---", `title: ${title}`, `created: ${created}`, "sessions: []", "---", `# ${title}`, "", "## Notes", ""].join("\n");
+}
+
+export function jobSlug(title: string): string {
+  return slugify(title) || "job";
+}
+
+// New slugs first (in their given order), then the stored order minus slugs that no longer exist.
+export function mergeOrder(stored: string[], slugs: string[]): string[] {
+  const known = new Set(stored);
+  const present = new Set(slugs);
+  const fresh = slugs.filter(s => !known.has(s));
+  return [...fresh, ...stored.filter(s => present.has(s))];
+}
+
+// Moving down puts `from` after `to`, moving up puts it before; an unknown id or from === to is a no-op.
+export function moveInOrder(order: string[], from: string, to: string): string[] {
+  const fromIdx = order.indexOf(from);
+  const toIdx = order.indexOf(to);
+  if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return order;
+  const rest = order.filter(s => s !== from);
+  rest.splice(rest.indexOf(to) + (fromIdx < toIdx ? 1 : 0), 0, from);
+  return rest;
+}
+
+export function linkNotice(title: string, filePath: string): string {
+  const oneLine = (s: string): string => s.replace(/[\r\n]+/g, " ");
+  return `This session is now linked to the Agentyard job "${oneLine(title)}" (${oneLine(filePath)}). Use the agentyard-jobs skill: keep that job's checklist up to date as you work.`;
+}
+
+function assertLine(v: unknown, label: string, max: number): string {
+  if (typeof v !== "string") throw new Error(`${label} must be a string`);
+  const s = v.trim();
+  if (!s) throw new Error(`${label} must not be empty`);
+  if (s.length > max) throw new Error(`${label} must be at most ${max} characters`);
+  if (/[\r\n]/.test(s)) throw new Error(`${label} must be a single line`);
+  return s;
+}
+
+export const assertJobTitle = (v: unknown): string => assertLine(v, "Job title", MAX_TITLE_LENGTH);
+export const assertItemText = (v: unknown): string => assertLine(v, "Item text", MAX_ITEM_LENGTH);
+// Toggling names an item that already exists, possibly written by an agent: no add-time rules, only a bound.
+export function assertToggleText(v: unknown): string {
+  if (typeof v !== "string") throw new Error("Item text must be a string");
+  if (v.length > MAX_TOGGLE_TEXT_LENGTH) throw new Error(`Item text must be at most ${MAX_TOGGLE_TEXT_LENGTH} characters`);
+  return v;
+}

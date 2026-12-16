@@ -1,0 +1,211 @@
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import {
+  addJobItem, createJob, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, toggleJobItem, unlinkSession,
+} from "./jobs-store";
+import {jobsDir} from "./claude-paths";
+
+let dir: string;
+beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-store-")); });
+afterEach(() => { fs.rmSync(dir, {recursive: true, force: true}); });
+
+const read = (slug: string) => fs.readFileSync(path.join(dir, `${slug}.md`), "utf8");
+
+describe("jobsDir", () => {
+  it("lives under the app home", () => {
+    expect(jobsDir("/h")).toBe(path.join("/h", ".agentyard", "jobs"));
+  });
+});
+
+describe("ensureJobsDir", () => {
+  it("creates the folder recursively", () => {
+    const nested = path.join(dir, "a", "jobs");
+    ensureJobsDir(nested);
+    expect(fs.statSync(nested).isDirectory()).toBe(true);
+  });
+});
+
+describe("createJob", () => {
+  it("writes a slugged file and suffixes duplicates", () => {
+    const a = createJob(dir, "HBY-347 Payment bug", "2026-12-16");
+    expect(a.slug).toBe("hby-347-payment-bug");
+    expect(fs.existsSync(path.join(dir, "hby-347-payment-bug.md"))).toBe(true);
+    const b = createJob(dir, "HBY-347 Payment bug", "2026-12-16");
+    expect(b.slug).toBe("hby-347-payment-bug-2");
+    expect(createJob(dir, "HBY-347 Payment bug", "2026-12-16").slug).toBe("hby-347-payment-bug-3");
+    expect(a.title).toBe("HBY-347 Payment bug");
+  });
+  it("rejects an empty title", () => {
+    expect(() => createJob(dir, "  ", "2026-12-16")).toThrow();
+  });
+});
+
+describe("listJobs", () => {
+  it("skips dotfiles and non-md files, sorted by slug", () => {
+    createJob(dir, "Zed", "2026-12-16");
+    createJob(dir, "Alpha", "2026-12-16");
+    fs.writeFileSync(path.join(dir, ".x.md"), "# hidden");
+    fs.writeFileSync(path.join(dir, "notes.txt"), "x");
+    addJobItem(dir, "alpha", "First");
+    const jobs = listJobs(dir);
+    expect(jobs.map(j => j.slug)).toEqual(["alpha", "zed"]);
+    expect(jobs[0].items.map(i => i.text)).toEqual(["First"]);
+    expect(jobs[0].mtimeMs).toBeGreaterThan(0);
+    expect(jobs[0].file).toBe(path.join(dir, "alpha.md"));
+  });
+  it("returns [] when the folder is missing", () => {
+    expect(listJobs(path.join(dir, "nope"))).toEqual([]);
+  });
+});
+
+describe("hand-made job files", () => {
+  it("lists and toggles files whose names are not slugs, Turkish included", () => {
+    for (const name of ["HBY-347", "payment_bug", "Ödeme hatası"]) {
+      fs.writeFileSync(path.join(dir, `${name}.md`), `# ${name}\n\n- [ ] Step\n`);
+    }
+    expect(listJobs(dir).map(j => j.slug).sort()).toEqual(["HBY-347", "payment_bug", "Ödeme hatası"].sort());
+    for (const id of ["HBY-347", "payment_bug", "Ödeme hatası"]) {
+      expect(toggleJobItem(dir, id, "Step", true)).toEqual({ok: true});
+      expect(read(id)).toContain("- [x] Step");
+    }
+    expect(listJobs(dir).find(j => j.slug === "Ödeme hatası")!.title).toBe("Ödeme hatası");
+    expect(jobsSignature(dir)).toContain("HBY-347");
+  });
+  it("rejects ids that leave the folder, are hidden or hold control characters", () => {
+    fs.writeFileSync(path.join(dir, "ok.md"), "- [ ] Step\n");
+    for (const bad of ["../x", ".hidden", "a/b", "a\\b", "", "a\u0000b", "a\nb", "x".repeat(121)]) {
+      expect(() => toggleJobItem(dir, bad, "Step", true)).toThrow();
+      expect(() => addJobItem(dir, bad, "Step")).toThrow();
+      expect(() => linkSession(dir, bad, "s1")).toThrow();
+    }
+    expect(() => toggleJobItem(dir, "x".repeat(120), "Step", true)).toThrow(/Could not read/);
+  });
+});
+
+describe("toggleJobItem", () => {
+  it("lands on the right line after an outside edit, and asks to reload when the item is gone", () => {
+    const {slug} = createJob(dir, "Fix", "2026-12-16");
+    addJobItem(dir, slug, "Write the fix");
+    const file = path.join(dir, `${slug}.md`);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("- [ ] Write the fix", "- [ ] Other\n- [ ] Write the fix"));
+    expect(toggleJobItem(dir, slug, "Write the fix", true)).toEqual({ok: true});
+    expect(read(slug)).toContain("- [ ] Other\n- [x] Write the fix");
+    const gone = read(slug).replace(/- \[x\] Write the fix\n/, "");
+    fs.writeFileSync(file, gone);
+    expect(toggleJobItem(dir, slug, "Write the fix", true)).toEqual({ok: false, reload: true});
+    expect(read(slug)).toBe(gone);
+  });
+  it("ticks the duplicate the user clicked, by line", () => {
+    const file = path.join(dir, "dup.md");
+    fs.writeFileSync(file, "# Dup\n- [ ] Run tests\n- [ ] Run tests\n");
+    const second = listJobs(dir)[0].items[1];
+    expect(toggleJobItem(dir, "dup", second.text, true, second.line)).toEqual({ok: true});
+    expect(read("dup")).toBe("# Dup\n- [ ] Run tests\n- [x] Run tests\n");
+    expect(() => toggleJobItem(dir, "dup", "Run tests", true, -1)).toThrow(/line/);
+    expect(() => toggleJobItem(dir, "dup", "Run tests", true, "2")).toThrow(/line/);
+  });
+  it("toggles agent-written items that adding would reject", () => {
+    const long = "x".repeat(800);
+    const file = path.join(dir, "agent.md");
+    fs.writeFileSync(file, `# Agent\n- [ ] ${long}\n- [ ] \n`);
+    expect(toggleJobItem(dir, "agent", long, true)).toEqual({ok: true});
+    expect(toggleJobItem(dir, "agent", "", true)).toEqual({ok: true});
+    expect(read("agent")).toBe(`# Agent\n- [x] ${long}\n- [x] \n`);
+    expect(() => toggleJobItem(dir, "agent", "y".repeat(10001), true)).toThrow();
+    expect(() => toggleJobItem(dir, "agent", 5, true)).toThrow();
+    expect(() => addJobItem(dir, "agent", long)).toThrow();
+  });
+  it("requires a boolean done", () => {
+    const {slug} = createJob(dir, "Fix", "2026-12-16");
+    addJobItem(dir, slug, "A");
+    expect(() => toggleJobItem(dir, slug, "A", "yes")).toThrow(/boolean/);
+  });
+});
+
+describe("addJobItem and slug validation", () => {
+  it("appends an item", () => {
+    const {slug} = createJob(dir, "Fix", "2026-12-16");
+    addJobItem(dir, slug, "One");
+    addJobItem(dir, slug, "Two");
+    expect(listJobs(dir)[0].items.map(i => i.text)).toEqual(["One", "Two"]);
+  });
+  it("rejects bad slugs and item text", () => {
+    expect(() => addJobItem(dir, "../x", "a")).toThrow();
+    expect(() => addJobItem(dir, "A", "a")).toThrow();
+    expect(() => addJobItem(dir, 5, "a")).toThrow();
+    const {slug} = createJob(dir, "Fix", "2026-12-16");
+    expect(() => addJobItem(dir, slug, "a\nb")).toThrow();
+  });
+  it("fails with a readable message for a missing job", () => {
+    expect(() => addJobItem(dir, "missing", "a")).toThrow(/Could not read/);
+  });
+});
+
+describe("sessions", () => {
+  it("moves a session between jobs and keeps one entry", () => {
+    const a = createJob(dir, "Job A", "2026-12-16");
+    const b = createJob(dir, "Job B", "2026-12-16");
+    linkSession(dir, a.slug, "s1");
+    expect(jobOfSession(dir, "s1")?.slug).toBe("job-a");
+    linkSession(dir, b.slug, "s1");
+    linkSession(dir, b.slug, "s1");
+    const jobs = listJobs(dir);
+    expect(jobs.find(j => j.slug === "job-a")!.sessions).toEqual([]);
+    expect(jobs.find(j => j.slug === "job-b")!.sessions).toEqual(["s1"]);
+    expect(jobOfSession(dir, "s1")?.slug).toBe("job-b");
+    unlinkSession(dir, "s1");
+    expect(jobOfSession(dir, "s1")).toBeNull();
+    expect(listJobs(dir).every(j => j.sessions.length === 0)).toBe(true);
+  });
+  it("rejects invalid session ids", () => {
+    const a = createJob(dir, "Job A", "2026-12-16");
+    expect(() => linkSession(dir, a.slug, "a,b")).toThrow();
+    expect(() => linkSession(dir, a.slug, "a]")).toThrow();
+    expect(() => linkSession(dir, a.slug, "")).toThrow();
+    expect(() => unlinkSession(dir, "a b")).toThrow();
+    expect(() => jobOfSession(dir, "x/y")).toThrow();
+  });
+});
+
+describe("robustness", () => {
+  it("does not list files with an upper-case .MD extension", () => {
+    fs.writeFileSync(path.join(dir, "foo.MD"), "# Foo");
+    createJob(dir, "Real", "2026-12-16");
+    expect(listJobs(dir).map(j => j.slug)).toEqual(["real"]);
+    expect(jobsSignature(dir)).not.toContain("foo");
+  });
+  const itNotRoot = process.getuid?.() === 0 ? it.skip : it;
+  itNotRoot("unlinkSession skips a job file it cannot read", () => {
+    const a = createJob(dir, "Job A", "2026-12-16");
+    const b = createJob(dir, "Job B", "2026-12-16");
+    linkSession(dir, a.slug, "s1");
+    fs.chmodSync(b.file, 0o000);
+    try {
+      expect(() => unlinkSession(dir, "s1")).not.toThrow();
+    } finally {
+      fs.chmodSync(b.file, 0o644);
+    }
+    expect(listJobs(dir).find(j => j.slug === "job-a")!.sessions).toEqual([]);
+  });
+  itNotRoot("linkSession still links the target when another job is unreadable", () => {
+    const a = createJob(dir, "Job A", "2026-12-16");
+    const b = createJob(dir, "Job B", "2026-12-16");
+    fs.chmodSync(a.file, 0o000);
+    try {
+      linkSession(dir, b.slug, "s1");
+    } finally {
+      fs.chmodSync(a.file, 0o644);
+    }
+    expect(jobOfSession(dir, "s1")?.slug).toBe("job-b");
+  });
+});
+
+describe("jobsSignature", () => {
+  it("changes after an item is added", () => {
+    const {slug} = createJob(dir, "Fix", "2026-12-16");
+    const before = jobsSignature(dir);
+    addJobItem(dir, slug, "More");
+    expect(jobsSignature(dir)).not.toBe(before);
+  });
+});

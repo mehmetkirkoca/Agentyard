@@ -8,6 +8,8 @@ import {Note, noteTitle} from "./notes-model";
 import {LEARN_STATUSES, LearnStatus, parseConcept, setConceptStatus, STATUS_LABEL, STATUS_MARK, toggleCheckbox} from "./learn-model";
 // Types only: erased by esbuild, so none of learn-store's fs code reaches the renderer bundle
 import type {LearnSaveResult, LearnTopic} from "./learn-store";
+import {jobLabel, jobProgress, mergeOrder, moveInOrder} from "./jobs-model";
+import type {JobSummary} from "./jobs-store";
 import {learnPreviewMode, renderLearnMarkdown} from "./learn-preview";
 import {fileKey, mergeFiles, rankFiles} from "./fuzzy-match";
 import {mcpServerDetailsHtml} from "./mcp-utils";
@@ -1293,11 +1295,13 @@ window.addEventListener("keydown", (e) => {
     e.stopPropagation();
     // Quick Open's overlay comes later in the DOM, so notes would open under it
     if (document.getElementById("quick-open-modal")?.classList.contains("hidden") === false) return;
+    if (isJobsOpen()) return;
     if (isLearnOpen()) return;
     void (isNotesOpen() ? closeNotes() : openNotes());
   } else if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyS") {
     e.preventDefault();
     e.stopPropagation();
+    if (isJobsOpen()) return;
     if (isLearnOpen()) return;
     void (isSkillsOpen() ? closeSkillsModal() : openSkillsModal());
   } else if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyL") {
@@ -1306,6 +1310,13 @@ window.addEventListener("keydown", (e) => {
     // Learn would open under (or over) any other dialog, and a second press while opening is ignored
     if (isOtherModalOpen("learn-modal") || learnOpening) return;
     void (isLearnOpen() ? closeLearn() : openLearn());
+  } else if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyO") {
+    e.preventDefault();
+    e.stopPropagation();
+    // Jobs would open under (or over) any other dialog, and a second press while opening is ignored
+    if (isOtherModalOpen("jobs-modal") || jobsOpening) return;
+    if (isJobsOpen()) closeJobs();
+    else void openJobs();
   } else if (e.key === "Escape" && isLearnOpen()) {
     // Esc belongs to the assistant terminal while it has focus
     if (document.activeElement?.closest("#learn-assistant-host")) return;
@@ -1313,6 +1324,16 @@ window.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (!document.getElementById("learn-new-form")?.classList.contains("hidden")) hideLearnNewForm();
     else void closeLearn();
+  } else if (e.key === "Escape" && isJobsOpen()) {
+    e.preventDefault();
+    e.stopPropagation();
+    // An open inline input is cancelled first; the next Esc closes the modal
+    const itemInput = document.getElementById("jobs-item-input") as HTMLInputElement | null;
+    if (!document.getElementById("jobs-new-title")?.classList.contains("hidden")) hideJobsNewTitle();
+    else if (itemInput && document.activeElement === itemInput) {
+      itemInput.value = "";
+      document.getElementById("jobs-list")?.focus();
+    } else closeJobs();
   } else if (e.key === "Escape" && isNotesOpen()) {
     e.preventDefault();
     e.stopPropagation();
@@ -2102,6 +2123,700 @@ learnModal()?.addEventListener("mousedown", (e) => {
   if (e.target === e.currentTarget) void closeLearn();
 });
 
+// Jobs modal (Ctrl+Shift+O): Markdown checklists kept as files by main (~/.agentyard/jobs). The modal
+// reads session state from `sessions` and never changes it; checklist edits go through main, whose
+// jobs-changed event brings the new list back. The order is read from localStorage here and only
+// written by the reordering code.
+const JOBS_ORDER_KEY = "jobsOrder";
+const JOBS_VIEW_KEY = "jobsView";
+
+type JobsFilter = "active" | "waiting" | "done" | "all";
+type JobsView = "list" | "cards";
+
+interface JobRowView {
+  job: JobSummary;
+  done: number;
+  total: number;
+  pct: number;
+  complete: boolean;
+  waiting: boolean;
+  label: string;
+  next: string;
+}
+
+// Short status words for the session dots' classes (see indicatorStatusClass)
+const JOB_SESSION_STATUS_TEXT: Record<string, string> = {
+  "status-running": "Running",
+  "status-waiting": "Needs approval",
+  "status-done": "Finished, unseen",
+  "status-idle": "Idle",
+  "status-closed": "Closed",
+  "status-external": "Open elsewhere",
+};
+// Closed, idle and externally open sessions count as no status, so their job reads "Paused"
+const JOB_SESSION_STATUS: Record<string, SessionStatus | undefined> = {
+  "status-running": SessionStatus.RUNNING,
+  "status-waiting": SessionStatus.WAITING,
+  "status-done": SessionStatus.DONE,
+};
+
+let jobsData: JobSummary[] = [];
+let jobsSelectedSlug: string | null = null;
+let jobsFilter: JobsFilter = "active";
+let jobsView: JobsView = localStorage.getItem(JOBS_VIEW_KEY) === "cards" ? "cards" : "list";
+let jobsOpening = false;
+let jobsPendingSlug: string | undefined;
+let jobsCreating = false;
+let jobsItemBusy = false;
+let jobsRefreshSeq = 0;
+let jobsReturnFocus: HTMLElement | null = null;
+
+const jobsModal = () => document.getElementById("jobs-modal");
+const jobsNewTitleInput = () => document.getElementById("jobs-new-title") as HTMLInputElement | null;
+const jobsItemInput = () => document.getElementById("jobs-item-input") as HTMLInputElement | null;
+
+function isJobsOpen(): boolean {
+  return jobsModal()?.classList.contains("hidden") === false;
+}
+
+function jobsError(channel: string, error: unknown) {
+  showToast(`${channel} failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+}
+
+// The stored order (bad JSON counts as none) merged with the jobs on disk: new jobs first
+function jobsOrder(): string[] {
+  let stored: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(JOBS_ORDER_KEY) ?? "[]");
+    if (Array.isArray(parsed)) stored = parsed.filter((slug): slug is string => typeof slug === "string");
+  } catch {
+    stored = [];
+  }
+  return mergeOrder(stored, jobsData.map(job => job.slug));
+}
+
+// The sidebar's dot class for a linked session; a session Agentyard no longer has reads as closed
+function jobSessionClass(id: string): string {
+  const session = sessions.get(id);
+  return session ? indicatorStatusClass(session) : "status-closed";
+}
+
+function jobRowView(job: JobSummary): JobRowView {
+  const statuses = job.sessions.map(id => JOB_SESSION_STATUS[jobSessionClass(id)]);
+  const {done, total, pct} = jobProgress(job.items);
+  const nextItem = job.items.find(item => !item.done);
+  return {
+    job, done, total, pct,
+    complete: total > 0 && done === total,
+    waiting: statuses.includes(SessionStatus.WAITING),
+    label: jobLabel(job.items, statuses),
+    next: nextItem ? nextItem.text : total > 0 ? "All items done" : "No items yet",
+  };
+}
+
+function jobMatchesFilter(view: JobRowView, filter: JobsFilter): boolean {
+  if (filter === "active") return !view.complete;
+  if (filter === "waiting") return view.waiting;
+  if (filter === "done") return view.complete;
+  return true;
+}
+
+function orderedJobViews(): JobRowView[] {
+  const bySlug = new Map(jobsData.map(job => [job.slug, job]));
+  return jobsOrder().flatMap(slug => {
+    const job = bySlug.get(slug);
+    return job ? [jobRowView(job)] : [];
+  });
+}
+
+function jobsEl<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function jobTagClass(label: string): string {
+  return `jobs-tag jobs-tag-${label.toLowerCase().replace(/\s+/g, "-")}`;
+}
+
+function jobBar(view: JobRowView): HTMLElement {
+  const bar = jobsEl("span", "jobs-bar");
+  const fill = jobsEl("span", view.complete ? "jobs-bar-fill complete" : "jobs-bar-fill");
+  fill.style.width = `${view.pct}%`;
+  bar.append(fill);
+  return bar;
+}
+
+function jobSessionDot(id: string): HTMLElement {
+  const cls = jobSessionClass(id);
+  const dot = jobsEl("span", `session-indicator ${cls}`);
+  const name = sessions.get(id)?.name ?? id;
+  dot.title = `${name}: ${JOB_SESSION_STATUS_TEXT[cls] ?? ""}`;
+  return dot;
+}
+
+function selectJob(slug: string) {
+  jobsSelectedSlug = slug;
+  renderJobs();
+}
+
+function buildJobRow(view: JobRowView): HTMLElement {
+  const row = jobsEl("button", "jobs-row");
+  row.type = "button";
+  row.dataset.slug = view.job.slug;
+  row.dataset.jobsFocus = `job:${view.job.slug}`;
+  row.classList.toggle("selected", view.job.slug === jobsSelectedSlug);
+  row.classList.toggle("waiting", view.waiting);
+  row.setAttribute("aria-pressed", String(view.job.slug === jobsSelectedSlug));
+
+  const name = jobsEl("span", "jobs-row-name");
+  name.append(jobsEl("span", "jobs-name", view.job.title), jobsEl("span", jobTagClass(view.label), view.label));
+
+  const progress = jobsEl("span", "jobs-progress");
+  progress.append(jobBar(view), jobsEl("span", "jobs-pct", `${view.pct}%`), jobsEl("span", "jobs-count", `${view.done}/${view.total}`));
+
+  const dots = jobsEl("span", "jobs-row-dots");
+  dots.append(...view.job.sessions.map(jobSessionDot));
+
+  row.append(name, progress, jobsEl("span", "jobs-next", view.next), dots);
+  row.addEventListener("click", () => selectJob(view.job.slug));
+  attachJobDrag(row, view.job.slug);
+  return row;
+}
+
+function buildJobCard(view: JobRowView): HTMLElement {
+  const card = jobsEl("button", "jobs-card");
+  card.type = "button";
+  card.dataset.slug = view.job.slug;
+  card.dataset.jobsFocus = `job:${view.job.slug}`;
+  card.classList.toggle("selected", view.job.slug === jobsSelectedSlug);
+  card.classList.toggle("waiting", view.waiting);
+  card.setAttribute("aria-pressed", String(view.job.slug === jobsSelectedSlug));
+
+  const head = jobsEl("span", "jobs-card-head");
+  head.append(jobsEl("span", "jobs-name", view.job.title), jobsEl("span", jobTagClass(view.label), view.label));
+
+  const progress = jobsEl("span", "jobs-progress");
+  progress.append(jobBar(view), jobsEl("span", "jobs-pct", `${view.pct}%`));
+
+  const next = jobsEl("span", "jobs-next");
+  next.append(jobsEl("span", "jobs-muted", "Next: "), document.createTextNode(view.next));
+
+  const chips = jobsEl("span", "jobs-card-sessions");
+  chips.append(...view.job.sessions.map(id => {
+    const chip = jobsEl("span", "jobs-chip");
+    chip.append(jobSessionDot(id), document.createTextNode(sessions.get(id)?.name ?? id));
+    return chip;
+  }));
+
+  card.append(head, progress, jobsEl("span", "jobs-muted", `${view.done} / ${view.total} items`), next, chips);
+  card.addEventListener("click", () => selectJob(view.job.slug));
+  attachJobDrag(card, view.job.slug);
+  return card;
+}
+
+function buildJobSession(id: string): HTMLElement {
+  const session = sessions.get(id);
+  const cls = jobSessionClass(id);
+  const row = jobsEl("div", "jobs-session");
+  row.append(jobSessionDot(id));
+
+  const text = jobsEl("span", "jobs-session-text");
+  const agent = session?.config.codingAgent ?? "";
+  const agentName = agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : "";
+  const lastActivity = session?.meta.lastActivity;
+  const meta = session
+    ? [agentName, JOB_SESSION_STATUS_TEXT[cls] ?? "", lastActivity ? formatAge(lastActivity, Date.now()) : "no activity yet"].filter(Boolean).join(" · ")
+    : "Not found in Agentyard";
+  text.append(jobsEl("span", "jobs-session-name", session?.name ?? id), jobsEl("span", "jobs-muted", meta));
+  row.append(text);
+
+  if (session) {
+    const open = jobsEl("button", "btn-primary jobs-session-open", "Open");
+    open.type = "button";
+    open.dataset.jobsFocus = `session:${id}`;
+    open.addEventListener("click", () => {
+      closeJobs();
+      handleSessionClick(session.id);
+    });
+    row.append(open);
+  }
+  return row;
+}
+
+function renderJobDetail(view: JobRowView | undefined) {
+  const detail = document.getElementById("jobs-detail");
+  detail?.classList.toggle("hidden", !view);
+  if (!view) return;
+  const title = document.getElementById("jobs-detail-title");
+  if (title) title.textContent = view.job.title;
+  const fill = document.getElementById("jobs-detail-fill");
+  if (fill) {
+    fill.style.width = `${view.pct}%`;
+    fill.classList.toggle("complete", view.complete);
+  }
+  const pct = document.getElementById("jobs-detail-pct");
+  if (pct) pct.textContent = `${view.pct}%`;
+  const label = document.getElementById("jobs-checklist-label");
+  if (label) label.textContent = `Checklist · ${view.done} / ${view.total} items`;
+
+  const checklist = document.getElementById("jobs-checklist");
+  checklist?.replaceChildren(...(view.job.items.length === 0
+    ? [jobsEl("span", "jobs-muted", "No items yet. Add the first one below.")]
+    : view.job.items.map((item, index) => {
+      const row = jobsEl("label", item.done ? "jobs-check-row done" : "jobs-check-row");
+      const box = jobsEl("input", "jobs-check");
+      box.type = "checkbox";
+      box.checked = item.done;
+      box.disabled = jobsItemBusy;
+      box.dataset.jobsFocus = `item:${view.job.slug}:${index}`;
+      box.addEventListener("change", () => { void toggleJobsItem(view.job.slug, item.text, box.checked, item.line); });
+      row.append(box, jobsEl("span", "jobs-check-text", item.text));
+      return row;
+    })));
+
+  const sessionList = document.getElementById("jobs-sessions");
+  sessionList?.replaceChildren(...(view.job.sessions.length === 0
+    ? [jobsEl("span", "jobs-muted", "No sessions linked yet. Link one with + Link in the sidebar's JOBS section.")]
+    : view.job.sessions.map(buildJobSession)));
+}
+
+function renderJobs() {
+  // Rebuilding drops focus: put it back on the element that stands for the same thing
+  const focusKey = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.jobsFocus : undefined;
+  const views = orderedJobViews();
+  const visible = views.filter(view => jobMatchesFilter(view, jobsFilter));
+  // A selection hidden by the filter stays shown on the right; only a missing one moves
+  if (!views.some(view => view.job.slug === jobsSelectedSlug)) jobsSelectedSlug = (visible[0] ?? views[0])?.job.slug ?? null;
+
+  const summary = document.getElementById("jobs-summary");
+  if (summary) {
+    summary.textContent = `${views.filter(view => !view.complete).length} active · ${views.filter(view => view.waiting).length} need approval`;
+  }
+  for (const filter of ["active", "waiting", "done", "all"] as JobsFilter[]) {
+    const button = document.getElementById(`jobs-filter-${filter}`);
+    button?.classList.toggle("active", filter === jobsFilter);
+    button?.setAttribute("aria-selected", String(filter === jobsFilter));
+  }
+  for (const mode of ["list", "cards"] as JobsView[]) {
+    const button = document.getElementById(`jobs-view-${mode}`);
+    button?.classList.toggle("active", mode === jobsView);
+    button?.setAttribute("aria-pressed", String(mode === jobsView));
+  }
+
+  const list = document.getElementById("jobs-list");
+  if (list) {
+    list.classList.toggle("jobs-list-cards", jobsView === "cards");
+    list.classList.toggle("jobs-list-rows", jobsView === "list");
+    if (jobsView === "list" && visible.length > 0) {
+      const head = jobsEl("div", "jobs-row jobs-row-head");
+      head.append(jobsEl("span", "", "Job"), jobsEl("span", "", "Progress"), jobsEl("span", "", "Next item"), jobsEl("span", "jobs-row-dots", "Sessions"));
+      list.replaceChildren(head, ...visible.map(buildJobRow));
+    } else {
+      list.replaceChildren(...visible.map(buildJobCard));
+    }
+  }
+  const empty = document.getElementById("jobs-empty");
+  if (empty) {
+    empty.classList.toggle("hidden", visible.length > 0);
+    empty.textContent = jobsData.length === 0 ? "No jobs yet. Create one with + New job." : "No jobs match this filter.";
+  }
+  renderJobDetail(views.find(view => view.job.slug === jobsSelectedSlug));
+
+  if (focusKey) jobsModal()?.querySelector<HTMLElement>(`[data-jobs-focus="${CSS.escape(focusKey)}"]`)?.focus();
+}
+
+async function refreshJobs(): Promise<void> {
+  // Only the latest call renders, so an older reply cannot overwrite a newer list
+  const seq = ++jobsRefreshSeq;
+  try {
+    const result = await window.agentyard.invoke("jobs-list") as {jobs: JobSummary[]};
+    if (seq !== jobsRefreshSeq) return;
+    jobsData = result.jobs;
+  } catch (error) {
+    if (seq === jobsRefreshSeq) jobsError("jobs-list", error);
+    return;
+  }
+  if (isJobsOpen()) renderJobs();
+  renderSidebarJobs();
+}
+
+async function openJobs(selectSlug?: string): Promise<void> {
+  if (jobsOpening) {
+    // An open is already in progress: remember the latest request and apply it when that open finishes
+    if (selectSlug) jobsPendingSlug = selectSlug;
+    return;
+  }
+  jobsOpening = true;
+  jobsPendingSlug = selectSlug;
+  try {
+    if (!isJobsOpen()) jobsReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Show first, so a second shortcut press or stray keystroke meets the modal, not the terminal
+    jobsModal()?.classList.remove("hidden");
+    renderJobs();
+    await refreshJobs();
+    const requested = jobsPendingSlug;
+    const wanted = requested ? jobsData.find(job => job.slug === requested) : undefined;
+    if (wanted) {
+      jobsSelectedSlug = wanted.slug;
+      if (!jobMatchesFilter(jobRowView(wanted), jobsFilter)) jobsFilter = "all";
+      renderJobs();
+    }
+    jobsModal()?.querySelector<HTMLElement>(".jobs-row.selected, .jobs-card.selected")?.focus();
+    if (!jobsModal()?.contains(document.activeElement)) document.getElementById("jobs-list")?.focus();
+  } finally {
+    jobsOpening = false;
+    jobsPendingSlug = undefined;
+  }
+}
+
+function closeJobs(): void {
+  if (!isJobsOpen()) return;
+  jobsModal()?.classList.add("hidden");
+  hideJobsNewTitle();
+  jobsReturnFocus?.focus();
+  jobsReturnFocus = null;
+}
+
+function setJobsFilter(filter: JobsFilter) {
+  jobsFilter = filter;
+  // Picking a filter moves the selection into it
+  const visible = orderedJobViews().filter(view => jobMatchesFilter(view, filter));
+  if (visible.length > 0 && !visible.some(view => view.job.slug === jobsSelectedSlug)) jobsSelectedSlug = visible[0].job.slug;
+  renderJobs();
+}
+
+function setJobsView(view: JobsView) {
+  jobsView = view;
+  localStorage.setItem(JOBS_VIEW_KEY, view);
+  renderJobs();
+}
+
+function showJobsNewTitle() {
+  const input = jobsNewTitleInput();
+  if (!input) return;
+  input.classList.remove("hidden");
+  input.focus();
+  input.select();
+}
+
+function hideJobsNewTitle() {
+  const input = jobsNewTitleInput();
+  if (!input) return;
+  const hadFocus = document.activeElement === input;
+  input.classList.add("hidden");
+  input.value = "";
+  if (hadFocus && isJobsOpen()) document.getElementById("jobs-list")?.focus();
+}
+
+async function createJobFromInput(): Promise<void> {
+  const input = jobsNewTitleInput();
+  const title = input?.value.trim() ?? "";
+  if (!title) {
+    showToast("Enter a job title", "warning");
+    return;
+  }
+  if (jobsCreating) return;
+  jobsCreating = true;
+  try {
+    const created = await window.agentyard.invoke("jobs-create", title) as JobSummary;
+    hideJobsNewTitle();
+    jobsSelectedSlug = created.slug;
+    await refreshJobs();
+    const view = jobsData.find(job => job.slug === created.slug);
+    if (view && !jobMatchesFilter(jobRowView(view), jobsFilter)) setJobsFilter("all");
+    jobsItemInput()?.focus();
+  } catch (error) {
+    jobsError("jobs-create", error);
+  } finally {
+    jobsCreating = false;
+  }
+}
+
+async function toggleJobsItem(slug: string, text: string, done: boolean, line: number): Promise<void> {
+  if (jobsItemBusy) return;
+  jobsItemBusy = true;
+  document.querySelectorAll<HTMLInputElement>("#jobs-checklist .jobs-check").forEach(box => { box.disabled = true; });
+  let result: {ok: true} | {ok: false; reload: true};
+  try {
+    result = await window.agentyard.invoke("jobs-toggle-item", slug, text, done, line) as typeof result;
+  } catch (error) {
+    jobsError("jobs-toggle-item", error);
+    // Put the boxes back as they are on disk
+    jobsItemBusy = false;
+    await refreshJobs();
+    return;
+  }
+  jobsItemBusy = false;
+  const reload = !result.ok && result.reload;
+  await refreshJobs();
+  if (reload) showToast("The job file changed; reloaded", "warning");
+}
+
+async function addJobsItemFromInput(): Promise<void> {
+  const input = jobsItemInput();
+  const text = input?.value.trim() ?? "";
+  if (!input || !text || !jobsSelectedSlug || jobsItemBusy) return;
+  jobsItemBusy = true;
+  try {
+    await window.agentyard.invoke("jobs-add-item", jobsSelectedSlug, text);
+    input.value = "";
+  } catch (error) {
+    jobsError("jobs-add-item", error);
+  } finally {
+    jobsItemBusy = false;
+  }
+  await refreshJobs();
+}
+
+document.getElementById("jobs-close")?.addEventListener("click", () => { closeJobs(); });
+jobsModal()?.addEventListener("mousedown", (e) => {
+  if (e.target === e.currentTarget) closeJobs();
+});
+document.getElementById("jobs-filter-active")?.addEventListener("click", () => { setJobsFilter("active"); });
+document.getElementById("jobs-filter-waiting")?.addEventListener("click", () => { setJobsFilter("waiting"); });
+document.getElementById("jobs-filter-done")?.addEventListener("click", () => { setJobsFilter("done"); });
+document.getElementById("jobs-filter-all")?.addEventListener("click", () => { setJobsFilter("all"); });
+document.getElementById("jobs-view-list")?.addEventListener("click", () => { setJobsView("list"); });
+document.getElementById("jobs-view-cards")?.addEventListener("click", () => { setJobsView("cards"); });
+document.getElementById("jobs-new")?.addEventListener("click", () => { showJobsNewTitle(); });
+// Esc is handled by the capture-phase shortcut handler
+document.getElementById("jobs-new-title")?.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  void createJobFromInput();
+});
+document.getElementById("jobs-item-input")?.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  void addJobsItemFromInput();
+});
+document.getElementById("jobs-item-add")?.addEventListener("click", () => { void addJobsItemFromInput(); });
+document.getElementById("jobs-open-file")?.addEventListener("click", async () => {
+  if (!jobsSelectedSlug) return;
+  try {
+    const result = await window.agentyard.invoke("jobs-open-file", jobsSelectedSlug) as {ok: true} | {ok: false; error: string};
+    if (!result.ok) showToast(`Could not open the job file: ${result.error}`, "error");
+  } catch (error) {
+    jobsError("jobs-open-file", error);
+  }
+});
+window.agentyard.on("jobs-changed", () => {
+  void refreshJobs();
+});
+function saveJobsOrder(order: string[]) {
+  localStorage.setItem(JOBS_ORDER_KEY, JSON.stringify(order));
+}
+
+// Drag and drop: the dragged slug lands after the target when moving down, before it when moving up
+let jobsDragSlug: string | null = null;
+
+function clearJobsDropMarks() {
+  document.querySelectorAll(".jobs-drop-before, .jobs-drop-after").forEach(el => el.classList.remove("jobs-drop-before", "jobs-drop-after"));
+}
+
+// The dragged element can be replaced mid-drag (renderJobs runs on status changes) and then never gets
+// its own dragend, so the drag state is also reset at document level. Bubble phase: an item's drop
+// handler reads jobsDragSlug before this clears it.
+function resetJobsDrag() {
+  jobsDragSlug = null;
+  clearJobsDropMarks();
+  document.querySelectorAll(".jobs-dragging").forEach(el => el.classList.remove("jobs-dragging"));
+}
+document.addEventListener("dragend", resetJobsDrag);
+document.addEventListener("drop", resetJobsDrag);
+
+function attachJobDrag(el: HTMLElement, slug: string) {
+  el.draggable = true;
+  el.addEventListener("dragstart", (e) => {
+    jobsDragSlug = slug;
+    el.classList.add("jobs-dragging");
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", slug);
+    }
+  });
+  el.addEventListener("dragover", (e) => {
+    if (!jobsDragSlug || jobsDragSlug === slug) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    const order = jobsOrder();
+    const movingDown = order.indexOf(jobsDragSlug) < order.indexOf(slug);
+    clearJobsDropMarks();
+    el.classList.add(movingDown ? "jobs-drop-after" : "jobs-drop-before");
+  });
+  el.addEventListener("dragleave", () => el.classList.remove("jobs-drop-before", "jobs-drop-after"));
+  el.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const from = jobsDragSlug;
+    jobsDragSlug = null;
+    clearJobsDropMarks();
+    if (!from || from === slug) return;
+    // Always the full order, so jobs a filter hides keep their relative place
+    saveJobsOrder(moveInOrder(jobsOrder(), from, slug));
+    renderJobs();
+  });
+  el.addEventListener("dragend", () => {
+    jobsDragSlug = null;
+    el.classList.remove("jobs-dragging");
+    clearJobsDropMarks();
+  });
+}
+
+function focusSelectedJob() {
+  const slug = jobsSelectedSlug;
+  if (!slug) return;
+  jobsModal()?.querySelector<HTMLElement>(`[data-jobs-focus="${CSS.escape(`job:${slug}`)}"]`)?.focus();
+}
+
+// Enter: the linked session that was active most recently, among those Agentyard knows
+function openMostRecentJobSession(slug: string) {
+  const job = jobsData.find(candidate => candidate.slug === slug);
+  if (!job) return;
+  let best: Session | undefined;
+  for (const id of job.sessions) {
+    const session = sessions.get(id);
+    if (session && (!best || (session.meta.lastActivity ?? 0) > (best.meta.lastActivity ?? 0))) best = session;
+  }
+  if (!best) return;
+  closeJobs();
+  handleSessionClick(best.id);
+}
+
+function onJobsListKeydown(e: KeyboardEvent) {
+  const target = e.target;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+  if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const visible = orderedJobViews().filter(view => jobMatchesFilter(view, jobsFilter)).map(view => view.job.slug);
+  const cards = jobsView === "cards";
+  const step = e.key === "ArrowUp" || (cards && e.key === "ArrowLeft") ? -1
+    : e.key === "ArrowDown" || (cards && e.key === "ArrowRight") ? 1 : 0;
+  if (step !== 0) {
+    e.preventDefault();
+    const index = jobsSelectedSlug ? visible.indexOf(jobsSelectedSlug) : -1;
+    if (index < 0) {
+      if (visible.length > 0) {
+        jobsSelectedSlug = visible[0];
+        renderJobs();
+        focusSelectedJob();
+      }
+      return;
+    }
+    const neighbour = visible[index + step];
+    if (!neighbour) return;
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      saveJobsOrder(moveInOrder(jobsOrder(), visible[index], neighbour));
+    } else if (e.altKey) {
+      return;
+    } else {
+      jobsSelectedSlug = neighbour;
+    }
+    renderJobs();
+    focusSelectedJob();
+  } else if (e.altKey) {
+    return;
+  } else if (e.key === " ") {
+    e.preventDefault();
+    document.querySelector<HTMLInputElement>('#jobs-detail input[type="checkbox"]')?.focus();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    if (jobsSelectedSlug) openMostRecentJobSession(jobsSelectedSlug);
+  }
+}
+
+document.getElementById("jobs-list")?.addEventListener("keydown", onJobsListKeydown);
+
+// End of Jobs modal
+
+// Jobs sidebar section
+const JOBS_COLLAPSED_KEY = "jobsCollapsed";
+
+function renderSidebarJobs(): void {
+  const list = document.getElementById("jobs-sidebar-list");
+  if (!list) return;
+  const collapsed = localStorage.getItem(JOBS_COLLAPSED_KEY) === "1";
+  list.classList.toggle("hidden", collapsed);
+  const chevron = document.getElementById("jobs-chevron");
+  if (chevron) chevron.textContent = collapsed ? "▸" : "▾";
+
+  const bySlug = new Map(jobsData.map(job => [job.slug, job]));
+  const visible = jobsOrder()
+    .map(slug => bySlug.get(slug))
+    .filter((job): job is JobSummary => job !== undefined)
+    .filter(job => {
+      const {done, total} = jobProgress(job.items);
+      return !(total > 0 && done === total);
+    });
+  if (visible.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "px-4 py-1 text-xs text-gray-500";
+    empty.textContent = "No active jobs (+ to open)";
+    list.replaceChildren(empty);
+    return;
+  }
+
+  const sessionId = activeSessionId ?? focusedSession(paneState);
+  list.replaceChildren(...visible.map(job => {
+    const row = document.createElement("div");
+    row.className = "sidebar-job-row";
+    row.title = job.title;
+    const label = document.createElement("span");
+    label.className = "truncate";
+    label.textContent = job.title;
+    const pct = document.createElement("span");
+    pct.className = "sidebar-job-pct";
+    pct.textContent = `${jobProgress(job.items).pct}%`;
+    row.append(label, pct);
+
+    if (sessionId) {
+      const linked = job.sessions.includes(sessionId);
+      const linkBtn = document.createElement("button");
+      linkBtn.className = "sidebar-job-link-btn" + (linked ? " linked" : "");
+      linkBtn.textContent = linked ? "✓ Linked" : "+ Link";
+      linkBtn.title = linked ? `Unlink this session from "${job.title}"` : `Link this session to "${job.title}"`;
+      linkBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void toggleJobLink(job, sessionId, !linked);
+      });
+      row.appendChild(linkBtn);
+    }
+
+    row.addEventListener("click", () => {
+      void openJobs(job.slug);
+    });
+    return row;
+  }));
+}
+
+async function toggleJobLink(job: JobSummary, sessionId: string, link: boolean): Promise<void> {
+  try {
+    if (link) {
+      const result = await window.agentyard.invoke("jobs-link-session", job.slug, sessionId) as
+        {job: JobSummary; skillLinked: boolean; skillError?: string; notified: boolean};
+      showToast(`Linked to "${result.job.title}"` + (result.notified ? " — notice left in the prompt, press Enter to send" : ""), "info");
+      if (result.skillError) showToast(result.skillError, "warning");
+    } else {
+      await window.agentyard.invoke("jobs-unlink-session", sessionId);
+      showToast(`Unlinked from "${job.title}"`, "info");
+    }
+  } catch (error) {
+    showToast(`${link ? "jobs-link-session" : "jobs-unlink-session"} failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+  await refreshJobs();
+}
+
+document.getElementById("jobs-toggle")?.addEventListener("click", () => {
+  const collapsed = localStorage.getItem(JOBS_COLLAPSED_KEY) === "1";
+  localStorage.setItem(JOBS_COLLAPSED_KEY, collapsed ? "0" : "1");
+  renderSidebarJobs();
+});
+document.getElementById("jobs-section-open")?.addEventListener("click", () => {
+  void openJobs();
+});
+void refreshJobs();
+// End of Jobs sidebar section
+
 // Quick Open (Ctrl+P): find a file in the active session's project directories and read it here
 const quickOpenModal = () => document.getElementById("quick-open-modal");
 const isQuickOpenOpen = () => quickOpenModal()?.classList.contains("hidden") === false;
@@ -2736,6 +3451,8 @@ function indicatorStatusClass(session: Session): string {
 
 // root: a sidebar row still being built, not yet in the document
 function refreshSessionIndicator(sessionId: string, root?: HTMLElement) {
+  // A live status change (not a row being built) also moves the open Jobs modal's labels and dots
+  if (!root && isJobsOpen()) renderJobs();
   const session = sessions.get(sessionId);
   const row = root ?? document.getElementById(`sidebar-${sessionId}`);
   const indicator = row?.querySelector(".session-indicator");
@@ -5699,6 +6416,7 @@ function clearActiveSession() {
     mcpSection.style.display = "none";
   }
   void refreshCentralSkills();
+  renderSidebarJobs();
 }
 
 // activeSessionId follows the focused pane; force re-runs the activation (e.g. a tab click)
@@ -5722,6 +6440,7 @@ function syncActiveSession(force: boolean) {
   closeDirPicker();
   refreshPaneBreadcrumbs();
   void refreshCentralSkills();
+  renderSidebarJobs();
 
   // Show MCP section when a session is active
   const mcpSection = document.getElementById("mcp-section");

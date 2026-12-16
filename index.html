@@ -53,6 +53,14 @@
             <div id="central-skills-list"></div>
           </div>
 
+          <div class="sidebar-section" id="jobs-section">
+            <div class="sidebar-section-header">
+              <div id="jobs-toggle" class="sidebar-section-title section-toggle" title="Collapse / expand"><span id="jobs-chevron" class="section-chevron">▾</span>JOBS</div>
+              <button id="jobs-section-open" class="section-add-btn" title="Open Jobs (Ctrl+Shift+O)">+</button>
+            </div>
+            <div id="jobs-sidebar-list"></div>
+          </div>
+
           <div class="sidebar-section" id="mcp-section" style="display: none;">
             <div class="sidebar-section-header">
               <div id="mcp-toggle" class="sidebar-section-title section-toggle" title="Collapse / expand"><span id="mcp-chevron" class="section-chevron">▾</span>MCP SERVERS</div>
@@ -226,6 +234,67 @@
               <button id="learn-assistant-exited-new" class="learn-small-btn">New conversation</button>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Jobs Modal: Markdown checklists in ~/.agentyard/jobs, toggled with Ctrl+Shift+O -->
+    <div id="jobs-modal" class="modal-overlay hidden">
+      <div class="modal session-modal jobs-modal" role="dialog" aria-label="Jobs">
+        <div class="session-modal-header jobs-header">
+          <h2 class="modal-title">Jobs</h2>
+          <span id="jobs-summary" class="jobs-summary"></span>
+          <div class="jobs-filters" role="tablist">
+            <button id="jobs-filter-active" class="learn-tab active" role="tab">Active</button>
+            <button id="jobs-filter-waiting" class="learn-tab" role="tab">Needs approval</button>
+            <button id="jobs-filter-done" class="learn-tab" role="tab">Done</button>
+            <button id="jobs-filter-all" class="learn-tab" role="tab">All</button>
+          </div>
+          <div class="jobs-header-spacer"></div>
+          <div class="jobs-views" role="group" aria-label="View">
+            <button id="jobs-view-list" class="learn-tab active">List</button>
+            <button id="jobs-view-cards" class="learn-tab">Cards</button>
+          </div>
+          <input id="jobs-new-title" class="form-input jobs-new-title hidden" type="text" spellcheck="false" autocomplete="off" maxlength="200" placeholder="Job title (Enter creates, Esc cancels)">
+          <button id="jobs-new" class="btn-primary jobs-new-btn">+ New job</button>
+          <kbd class="jobs-kbd">Ctrl+Shift+O</kbd>
+          <button id="jobs-close" class="session-modal-close" title="Close (Esc)" aria-label="Close">×</button>
+        </div>
+        <div class="jobs-body">
+          <div class="jobs-main">
+            <div id="jobs-list" class="jobs-list" tabindex="-1"></div>
+            <div id="jobs-empty" class="jobs-empty hidden">No jobs match this filter.</div>
+          </div>
+          <div id="jobs-detail" class="jobs-detail hidden">
+            <div class="jobs-detail-head">
+              <span class="jobs-section-label">Selected job</span>
+              <div class="jobs-detail-title-row">
+                <h3 id="jobs-detail-title" class="jobs-detail-title"></h3>
+                <button id="jobs-open-file" class="learn-small-btn" title="Open the job file in the editor">Open file</button>
+              </div>
+              <div class="jobs-progress jobs-progress-large">
+                <span class="jobs-bar"><span id="jobs-detail-fill" class="jobs-bar-fill"></span></span>
+                <span id="jobs-detail-pct" class="jobs-pct"></span>
+              </div>
+            </div>
+            <div class="jobs-detail-section">
+              <span id="jobs-checklist-label" class="jobs-section-label">Checklist</span>
+              <div id="jobs-checklist" class="jobs-checklist"></div>
+              <div class="jobs-add-row">
+                <input id="jobs-item-input" class="form-input jobs-item-input" type="text" spellcheck="false" autocomplete="off" maxlength="500" placeholder="Add an item…" aria-label="New item">
+                <button id="jobs-item-add" class="btn-secondary jobs-item-add">Add</button>
+              </div>
+            </div>
+            <div class="jobs-detail-section">
+              <span class="jobs-section-label">Sessions</span>
+              <div id="jobs-sessions" class="jobs-sessions"></div>
+            </div>
+          </div>
+        </div>
+        <div class="jobs-footer">
+          <span><kbd>↑ ↓</kbd> move · <kbd>Alt+↑ ↓</kbd> reorder · <kbd>Space</kbd> checklist · <kbd>Enter</kbd> open session · <kbd>Esc</kbd> close</span>
+          <span class="jobs-header-spacer"></span>
+          <span>Progress = checked items / all items</span>
         </div>
       </div>
     </div>

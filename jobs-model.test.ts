@@ -1,0 +1,189 @@
+import {SessionStatus} from "./types";
+import {
+  addItem, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
+  mergeOrder, moveInOrder, parseJob, setItemDone, setSessions, JobItem,
+} from "./jobs-model";
+
+const SAMPLE = [
+  "---",
+  "title: HBY-347 Payment bug",
+  "created: 2026-12-16",
+  "sessions: [3f2a, 9c1b]",
+  "---",
+  "# HBY-347 Payment bug",
+  "",
+  "- [x] Reproduce the bug locally",
+  "- [x] Find root cause: currency rounding",
+  "- [ ] Apply review feedback",
+  "",
+  "## Notes",
+  "- [ ] not an item",
+].join("\n");
+
+const item = (done: boolean): JobItem => ({text: "t", done, line: 0});
+
+describe("parseJob", () => {
+  it("reads title, created, sessions and the checklist", () => {
+    const job = parseJob(SAMPLE, "fallback");
+    expect(job.title).toBe("HBY-347 Payment bug");
+    expect(job.created).toBe("2026-12-16");
+    expect(job.sessions).toEqual(["3f2a", "9c1b"]);
+    expect(job.items).toHaveLength(3);
+    expect(job.items.map(i => i.done)).toEqual([true, true, false]);
+    expect(job.items[0]).toEqual({text: "Reproduce the bug locally", done: true, line: 7});
+  });
+
+  it("parses malformed files", () => {
+    expect(parseJob("# My job\n", "fb").title).toBe("My job");
+    expect(parseJob("just text", "fb").title).toBe("fb");
+    const job = parseJob("* [X] a\r\n  - [ ] b\r\n", "fb");
+    expect(job.items.map(i => [i.text, i.done])).toEqual([["a", true], ["b", false]]);
+    expect(parseJob("---\nsessions: garbage\n---\n", "fb").sessions).toEqual([]);
+    expect(() => parseJob("", "fb")).not.toThrow();
+    expect(parseJob("", "fb")).toEqual({title: "fb", sessions: [], items: []});
+  });
+});
+
+describe("parseJob quoted values", () => {
+  it("strips one pair of surrounding quotes from titles, dates and session ids", () => {
+    const job = parseJob('---\ntitle: "Ödeme hatası"\ncreated: \'2026-12-16\'\nsessions: ["a", \'b\', c]\n---\n', "fb");
+    expect(job.title).toBe("Ödeme hatası");
+    expect(job.created).toBe("2026-12-16");
+    expect(job.sessions).toEqual(["a", "b", "c"]);
+  });
+  it("keeps inner and unmatched quotes", () => {
+    const job = parseJob('---\ntitle: ""x""\nsessions: ["a\', b"]\n---\n', "fb");
+    expect(job.title).toBe('"x"');
+    expect(job.sessions).toEqual(['"a\'', 'b"']);
+  });
+});
+
+describe("jobProgress", () => {
+  it("computes done, total and rounded percent", () => {
+    expect(jobProgress([item(true), item(true), item(true), item(true), item(false)])).toEqual({done: 4, total: 5, pct: 80});
+    expect(jobProgress([])).toEqual({done: 0, total: 0, pct: 0});
+    expect(jobProgress([item(true), item(false), item(false)]).pct).toBe(33);
+  });
+});
+
+describe("jobLabel", () => {
+  const S = SessionStatus;
+  it("applies the precedence", () => {
+    expect(jobLabel([item(true)], [S.WAITING, S.RUNNING])).toBe("Needs approval");
+    expect(jobLabel([item(true)], [S.RUNNING])).toBe("Done");
+    expect(jobLabel([item(false)], [S.RUNNING, S.DONE])).toBe("Running");
+    expect(jobLabel([item(false)], [S.DONE])).toBe("Unseen");
+    expect(jobLabel([], [])).toBe("Paused");
+    expect(jobLabel([item(false)], [S.IDLE, undefined])).toBe("Paused");
+  });
+});
+
+describe("setItemDone", () => {
+  const content = "---\r\ntitle: X\r\n---\r\n# X\r\n\r\n  * [ ] Write the fix\r\n- [ ] Other\r\n";
+  it("flips only that line and keeps eol, indent and bullet", () => {
+    expect(setItemDone(content, "Write the fix", true)).toBe(content.replace("* [ ] Write", "* [x] Write"));
+  });
+  it("returns null for unknown text and content when already in state", () => {
+    expect(setItemDone(content, "Nope", true)).toBeNull();
+    expect(setItemDone(content, "Write the fix", false)).toBe(content);
+  });
+  it("can uncheck", () => {
+    expect(setItemDone("- [x] a\n", "a", false)).toBe("- [ ] a\n");
+  });
+  it("flips the given line when two items share the text", () => {
+    const dup = "# J\n- [ ] Run tests\n- [ ] Fix\n- [ ] Run tests\n";
+    expect(setItemDone(dup, "Run tests", true, 3)).toBe("# J\n- [ ] Run tests\n- [ ] Fix\n- [x] Run tests\n");
+    expect(setItemDone(dup, "Run tests", true, 1)).toBe("# J\n- [x] Run tests\n- [ ] Fix\n- [ ] Run tests\n");
+  });
+  it("falls back to the text search when the line no longer holds that text", () => {
+    const moved = "# J\n- [ ] New\n- [ ] Run tests\n";
+    expect(setItemDone(moved, "Run tests", true, 1)).toBe("# J\n- [ ] New\n- [x] Run tests\n");
+    expect(setItemDone(moved, "Run tests", true, 99)).toBe("# J\n- [ ] New\n- [x] Run tests\n");
+    expect(setItemDone(moved, "Gone", true, 2)).toBeNull();
+  });
+  it("leaves the content unchanged when the given line is already in state", () => {
+    const dup = "- [x] a\n- [ ] a\n";
+    expect(setItemDone(dup, "a", true, 0)).toBe(dup);
+  });
+});
+
+describe("addItem", () => {
+  it("inserts after the last checklist line", () => {
+    expect(addItem("# T\n\n- [ ] a\n- [x] b\n\n## Notes\n", "c")).toBe("# T\n\n- [ ] a\n- [x] b\n- [ ] c\n\n## Notes\n");
+  });
+  it("inserts before the first ## when there are no items", () => {
+    const out = addItem("# T\n\n## Notes\nfoo\n", "c");
+    expect(parseJob(out, "").items.map(i => i.text)).toEqual(["c"]);
+    expect(out.indexOf("- [ ] c")).toBeLessThan(out.indexOf("## Notes"));
+  });
+  it("appends at the end otherwise and keeps CRLF", () => {
+    expect(addItem("# T\n", "c")).toBe("# T\n- [ ] c\n");
+    expect(addItem("# T", "c")).toBe("# T\n- [ ] c");
+    expect(addItem("- [ ] a\r\n", "c")).toBe("- [ ] a\r\n- [ ] c\r\n");
+  });
+});
+
+describe("setSessions", () => {
+  it("rewrites only the sessions line", () => {
+    expect(setSessions(SAMPLE, ["a", "b"])).toBe(SAMPLE.replace("[3f2a, 9c1b]", "[a, b]"));
+    expect(setSessions(SAMPLE, [])).toContain("sessions: []");
+  });
+  it("adds the line inside existing frontmatter", () => {
+    expect(setSessions("---\ntitle: X\n---\n# X\n", ["a"])).toBe("---\ntitle: X\nsessions: [a]\n---\n# X\n");
+  });
+  it("adds frontmatter when there is none", () => {
+    const out = setSessions("# X\n- [ ] a\n", ["a", "b"]);
+    expect(out).toBe("---\nsessions: [a, b]\n---\n# X\n- [ ] a\n");
+    expect(parseJob(out, "").sessions).toEqual(["a", "b"]);
+  });
+});
+
+describe("jobTemplate", () => {
+  it("parses back", () => {
+    const t = jobTemplate("X", "2026-12-16");
+    const job = parseJob(t, "fb");
+    expect(job).toEqual({title: "X", created: "2026-12-16", sessions: [], items: []});
+    expect(t).toContain("## Notes");
+  });
+});
+
+describe("jobSlug", () => {
+  it("slugifies with a fallback", () => {
+    expect(jobSlug("HBY-347 Ödeme hatası")).toBe("hby-347-odeme-hatasi");
+    expect(jobSlug("!!!")).toBe("job");
+  });
+});
+
+describe("order helpers", () => {
+  it("mergeOrder puts new first and drops unknown", () => {
+    expect(mergeOrder(["b", "x", "a"], ["a", "b", "c"])).toEqual(["c", "b", "a"]);
+  });
+  it("moveInOrder with a filtered view", () => {
+    expect(moveInOrder(["a", "b", "c", "d"], "d", "b")).toEqual(["a", "d", "b", "c"]);
+    expect(moveInOrder(["a", "b", "c", "d"], "a", "c")).toEqual(["b", "c", "a", "d"]);
+    expect(moveInOrder(["a", "b"], "a", "a")).toEqual(["a", "b"]);
+    expect(moveInOrder(["a", "b"], "z", "a")).toEqual(["a", "b"]);
+    expect(moveInOrder(["a", "b"], "a", "z")).toEqual(["a", "b"]);
+  });
+});
+
+describe("linkNotice", () => {
+  it("matches the exact text on a single line", () => {
+    const n = linkNotice("T", "/h/.agentyard/jobs/t.md");
+    expect(n).toBe('This session is now linked to the Agentyard job "T" (/h/.agentyard/jobs/t.md). Use the agentyard-jobs skill: keep that job\'s checklist up to date as you work.');
+    expect(n).not.toMatch(/[\r\n]/);
+  });
+});
+
+describe("assertions", () => {
+  it("assertJobTitle", () => {
+    expect(assertJobTitle(" a ")).toBe("a");
+    for (const v of ["", "a\nb", "a".repeat(201), 5, null]) expect(() => assertJobTitle(v)).toThrow();
+    expect(assertJobTitle("a".repeat(200))).toHaveLength(200);
+  });
+  it("assertItemText", () => {
+    expect(assertItemText(" a ")).toBe("a");
+    for (const v of ["  ", "a\r\nb", "a".repeat(501), undefined]) expect(() => assertItemText(v)).toThrow();
+    expect(assertItemText("a".repeat(500))).toHaveLength(500);
+  });
+});

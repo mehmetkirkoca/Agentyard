@@ -28,6 +28,13 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "get-session-prompts",
   "get-terminal-settings",
   "get-usage-limits",
+  "jobs-add-item",
+  "jobs-create",
+  "jobs-link-session",
+  "jobs-list",
+  "jobs-open-file",
+  "jobs-toggle-item",
+  "jobs-unlink-session",
   "learn-assistant-context",
   "learn-assistant-restart",
   "learn-assistant-start",
@@ -88,6 +95,7 @@ export const SEND_CHANNELS: readonly string[] = [
 // Main-to-renderer events (webContents.send / event.reply <-> ipcRenderer.on)
 export const EVENT_CHANNELS: readonly string[] = [
   "focus-session",
+  "jobs-changed",
   "learn-assistant-exit",
   "learn-assistant-output",
   "learn-changed",

@@ -979,6 +979,239 @@ async function checkLearn(cdp, results, home, created) {
   results.check("Learn logged no uncaught exception or console error", pageErrors.length === 0, pageErrors.slice(0, 5));
 }
 
+// Jobs (Ctrl+Shift+O) in the real window, driven like a user: the modal and its focus, the job file it
+// writes (Turkish title, ASCII slug), items and ticks, outside edits picked up by the watcher, the
+// sidebar's + Link / ✓ Linked (the job file, the unsent notice in the stub's raw input, the central
+// skill's symlink), reordering with Alt+↓ and the List / Cards setting. Returns the saved jobsOrder.
+async function checkJobs(cdp, results, home, created) {
+  const jobsDir = path.join(home, ".agentyard", "jobs");
+  const readJob = (slug) => { try { return fs.readFileSync(path.join(jobsDir, `${slug}.md`), "utf8"); } catch { return null; } };
+  const log = () => { try { return fs.readFileSync(path.join(home, STUB_LOG), "utf8"); } catch { return ""; } };
+  const keyEvent = (type, key, code, keyCode, modifiers) =>
+    cdp.send("Input.dispatchKeyEvent", {type, key, code, windowsVirtualKeyCode: keyCode, modifiers});
+  const press = async (key, code, keyCode, modifiers = 0) => {
+    await keyEvent("rawKeyDown", key, code, keyCode, modifiers);
+    await keyEvent("keyUp", key, code, keyCode, modifiers);
+  };
+  const ctrlShiftO = () => press("O", "KeyO", 79, 2 | 8);
+  // The same real mouse click as in checkLearn: a toast over the element is waited out, anything else fails
+  const click = async (expr, what) => {
+    const locate = () => cdp.evaluate(`(() => {
+      const el = ${expr};
+      if (!el) return null;
+      el.scrollIntoView({block: "nearest"});
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return null;
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return {x, y, covered: !!hit && !el.contains(hit), byToast: !!hit?.closest(".toast"), hit: hit?.outerHTML.slice(0, 120)};
+    })()`);
+    let pos = await locate();
+    if (!pos) throw new Error(`nothing visible to click: ${what ?? expr}`);
+    if (pos.covered && pos.byToast) {
+      await cdp.send("Input.dispatchMouseEvent", {type: "mouseMoved", x: 1, y: 1});
+      pos = await waitFor(async () => { const p = await locate(); return p && !p.covered ? p : null; }, `the toast over ${what ?? expr} to close`, 10000);
+    }
+    if (pos.covered) throw new Error(`${what ?? expr} is covered by ${pos.hit}`);
+    await cdp.send("Input.dispatchMouseEvent", {type: "mousePressed", x: pos.x, y: pos.y, button: "left", clickCount: 1});
+    await cdp.send("Input.dispatchMouseEvent", {type: "mouseReleased", x: pos.x, y: pos.y, button: "left", clickCount: 1});
+  };
+  const byId = (id) => `document.getElementById(${JSON.stringify(id)})`;
+  const settle = (fn, what, ms = 5000) => waitFor(fn, what, ms).catch(() => false);
+  const isOpen = () => cdp.evaluate(`!${byId("jobs-modal")}.classList.contains("hidden")`);
+  const text = (expr) => cdp.evaluate(`${expr}?.textContent ?? null`);
+  const modalRow = (slug) => `document.querySelector(${JSON.stringify(`#jobs-list .jobs-row[data-slug="${slug}"]`)})`;
+  const sidebarRow = (title) => `[...document.querySelectorAll("#jobs-sidebar-list .sidebar-job-row")].find(r => r.title === ${JSON.stringify(title)})`;
+  const linkButton = (title) => `${sidebarRow(title)}?.querySelector(".sidebar-job-link-btn")`;
+  const rowSlugs = (selector) => cdp.evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(r => r.dataset.slug)`);
+  const storedOrder = async () => JSON.parse(await cdp.evaluate(`localStorage.getItem("jobsOrder")`) ?? "null");
+  const sessionsLine = (slug) => /^sessions: (.*)$/m.exec(readJob(slug) ?? "")?.[1] ?? null;
+
+  // What the page reports while Jobs is driven: uncaught exceptions, console errors and toasts
+  const pageErrors = [];
+  cdp.listeners.push((method, params) => {
+    if (method === "Runtime.exceptionThrown") pageErrors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+    if (method === "Runtime.consoleAPICalled" && params.type === "error") pageErrors.push(params.args.map(a => a.value ?? a.description).join(" "));
+  });
+  await cdp.evaluate(`(() => {
+    window.__smokeJobsToasts = [];
+    new MutationObserver(records => {
+      for (const r of records) for (const n of r.addedNodes) {
+        if (n.classList?.contains("toast")) window.__smokeJobsToasts.push({kind: n.className, text: n.textContent});
+      }
+    }).observe(document.body, {childList: true, subtree: true});
+  })()`);
+  const toasts = () => cdp.evaluate("window.__smokeJobsToasts");
+
+  // ---- Open and close with the shortcut, from a focused terminal
+  const terminal = await cdp.evaluate(`(() => {
+    for (const el of document.querySelectorAll(".xterm")) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && el.closest(${JSON.stringify(`[data-session-id="${created.id}"]`)}) !== null) return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+    }
+    for (const el of document.querySelectorAll(".xterm")) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && !el.closest(".modal-overlay")) return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+    }
+    return null;
+  })()`);
+  if (terminal) {
+    await cdp.send("Input.dispatchMouseEvent", {type: "mousePressed", x: terminal.x, y: terminal.y, button: "left", clickCount: 1});
+    await cdp.send("Input.dispatchMouseEvent", {type: "mouseReleased", x: terminal.x, y: terminal.y, button: "left", clickCount: 1});
+  }
+  const terminalFocused = `!!document.activeElement?.classList.contains("xterm-helper-textarea") && !document.activeElement.closest(".modal-overlay")`;
+  results.check("a session terminal has focus before Jobs opens", !!await settle(() => cdp.evaluate(terminalFocused), "the terminal focus", 3000));
+  await ctrlShiftO();
+  const opened = await settle(async () => await isOpen() && await cdp.evaluate(`!!document.activeElement?.closest("#jobs-modal")`), "the Jobs modal with the focus inside");
+  results.check("Ctrl+Shift+O opens Jobs while a terminal has focus, with the focus inside", !!opened, opened ? undefined : await cdp.evaluate(`document.activeElement?.outerHTML.slice(0, 120)`));
+  if (!opened) return null;
+  await press("Escape", "Escape", 27);
+  const closedByEscape = await settle(async () => !await isOpen() && await cdp.evaluate(terminalFocused), "Jobs closed with the terminal focused");
+  results.check("Escape closes Jobs and gives the focus back to the terminal", !!closedByEscape, closedByEscape ? undefined : {open: await isOpen(), active: await cdp.evaluate(`document.activeElement?.outerHTML.slice(0, 120)`)});
+
+  // ---- + New job with a Turkish title: ASCII slug for the file, the title intact in the modal
+  const title = "Ödeme hatası düzeltmesi";
+  const slug = "odeme-hatasi-duzeltmesi";
+  await ctrlShiftO();
+  if (!await settle(() => isOpen(), "Jobs reopened")) {
+    results.check("Jobs reopens", false);
+    return null;
+  }
+  await click(byId("jobs-new"));
+  await settle(() => cdp.evaluate(`document.activeElement === ${byId("jobs-new-title")}`), "the new job title input");
+  await cdp.send("Input.insertText", {text: title});
+  await press("Enter", "Enter", 13);
+  const createdJob = await settle(async () => readJob(slug) !== null && await text(byId("jobs-detail-title")) === title
+    && await text(`${modalRow(slug)}?.querySelector(".jobs-name")`) === title, "the new job in the modal and on disk");
+  results.check(`+ New job "${title}" writes jobs/${slug}.md and shows the title intact`, !!createdJob && /^title: Ödeme hatası düzeltmesi$/m.test(readJob(slug)) && readJob(slug).includes(`# ${title}`),
+    {files: fs.existsSync(jobsDir) ? fs.readdirSync(jobsDir) : "no jobs folder", detailTitle: await text(byId("jobs-detail-title")), file: readJob(slug)?.slice(0, 120)});
+  if (!createdJob) return null;
+
+  // ---- Three items through the item input, then a tick
+  const items = ["Hata kaydını incele", "Düzeltmeyi yaz", "Testleri çalıştır"];
+  results.check("the item input has the focus after creating a job", !!await settle(() => cdp.evaluate(`document.activeElement === ${byId("jobs-item-input")}`), "the item input focus"));
+  for (const [index, item] of items.entries()) {
+    await click(byId("jobs-item-input"), "the item input");
+    await cdp.send("Input.insertText", {text: item});
+    await press("Enter", "Enter", 13);
+    await settle(() => (readJob(slug)?.match(/^- \[ \] /gm) ?? []).length === index + 1, `item ${index + 1} on disk`);
+  }
+  const unchecked = items.map(item => `- [ ] ${item}`);
+  const itemsShown = await settle(async () => await cdp.evaluate(`${byId("jobs-checklist")}.querySelectorAll(".jobs-check").length`) === 3, "three checkboxes");
+  results.check("adding 3 items writes 3 - [ ] lines in order", !!itemsShown && readJob(slug).includes(unchecked.join("\n")), readJob(slug));
+
+  await settle(() => cdp.evaluate(`!${byId("jobs-checklist")}.querySelector(".jobs-check").disabled`), "an enabled checkbox");
+  await click(`${byId("jobs-checklist")}.querySelector(".jobs-check")`, "the first checkbox");
+  const ticked = await settle(async () => readJob(slug)?.includes(`- [x] ${items[0]}`) && await text(byId("jobs-detail-pct")) === "33%", "the ticked item and 33%");
+  results.check("ticking an item writes - [x] on its line and shows 33%", !!ticked && readJob(slug).includes(`${unchecked[1]}\n${unchecked[2]}`),
+    {pct: await text(byId("jobs-detail-pct")), file: readJob(slug)});
+
+  // ---- An outside edit reaches the open modal and the sidebar through the watcher
+  fs.writeFileSync(path.join(jobsDir, `${slug}.md`), readJob(slug).replace(unchecked[1], `- [x] ${items[1]}`));
+  const outside = await settle(async () => await text(byId("jobs-detail-pct")) === "67%"
+    && await text(`${modalRow(slug)}?.querySelector(".jobs-pct")`) === "67%"
+    && await text(`${sidebarRow(title)}?.querySelector(".sidebar-job-pct")`) === "67%", "67% in the modal and the sidebar", 10000);
+  results.check("an outside edit updates the open modal and the sidebar row to 67%", !!outside && await isOpen(), {
+    detail: await text(byId("jobs-detail-pct")),
+    row: await text(`${modalRow(slug)}?.querySelector(".jobs-pct")`),
+    sidebar: await text(`${sidebarRow(title)}?.querySelector(".sidebar-job-pct")`),
+  });
+  await click(byId("jobs-close"));
+  await settle(async () => !await isOpen(), "Jobs closed");
+
+  // ---- + Link without the central skill: the link is saved and the notice waits, unsent, in the prompt
+  const jobFile = path.join(jobsDir, `${slug}.md`);
+  const notice = `This session is now linked to the Agentyard job "${title}" (${jobFile}). Use the agentyard-jobs skill: keep that job's checklist up to date as you work.`;
+  const expectedPaste = `\x1b[200~${notice}\x1b[201~`;
+  const centralSkill = path.join(home, ".agentyard", "skills", "agentyard-jobs");
+  const projectDir = created.worktreePath || created.config.projectDir;
+  const skillLinks = [path.join(projectDir, ".claude", "skills", "agentyard-jobs"), path.join(projectDir, ".agents", "skills", "agentyard-jobs")];
+  const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+  results.check("the sidebar row offers + Link for the active session", await text(linkButton(title)) === "+ Link" && !fs.existsSync(centralSkill),
+    {button: await text(linkButton(title)), sidebar: await text(byId("jobs-sidebar-list"))});
+  let logBefore = log().length;
+  let toastsBefore = (await toasts()).length;
+  await click(linkButton(title), "+ Link");
+  const linked = await settle(async () => sessionsLine(slug) === `[${created.id}]` && await text(linkButton(title)) === "✓ Linked", "the saved link and ✓ Linked");
+  const pasted = await settle(() => log().slice(logBefore).includes(expectedPaste), "the notice in the session's input", 5000);
+  await sleep(800); // anything sent after the paste (an Enter) would arrive by now
+  const received = log().slice(logBefore);
+  results.check("+ Link writes the session id into sessions: and the button becomes ✓ Linked", !!linked, {sessions: sessionsLine(slug), button: await text(linkButton(title))});
+  results.check("the link notice reaches the session as one bracketed paste, exactly, with no Enter", !!pasted && received === expectedPaste, JSON.stringify(received.slice(0, 400)));
+  const linkToasts = (await toasts()).slice(toastsBefore);
+  results.check("without the central skill the link still succeeds, with a warning toast and no skill symlink",
+    linkToasts.some(t => t.kind.includes("toast-warning") && t.text.includes("agentyard-jobs")) && !linkToasts.some(t => t.kind.includes("toast-error")) && !skillLinks.some(isLink), linkToasts);
+
+  // ---- ✓ Linked unlinks
+  await click(linkButton(title), "✓ Linked");
+  const unlinked = await settle(async () => sessionsLine(slug) === "[]" && await text(linkButton(title)) === "+ Link", "the removed link");
+  results.check("✓ Linked removes the session id from sessions:", !!unlinked, {sessions: sessionsLine(slug), button: await text(linkButton(title))});
+
+  // ---- + Link with the central skill present: it is linked into the session's project
+  fs.mkdirSync(centralSkill, {recursive: true});
+  fs.writeFileSync(path.join(centralSkill, "SKILL.md"), "---\nname: agentyard-jobs\ndescription: Keep the linked Agentyard job's checklist up to date.\n---\n# Agentyard jobs\n");
+  logBefore = log().length;
+  toastsBefore = (await toasts()).length;
+  await click(linkButton(title), "+ Link");
+  const skillLinked = await settle(async () => sessionsLine(slug) === `[${created.id}]` && skillLinks.every(isLink) && await text(linkButton(title)) === "✓ Linked", "the skill symlinks");
+  const relinkToasts = (await toasts()).slice(toastsBefore);
+  results.check("with the central skill seeded, + Link symlinks it into the session's project (.claude and .agents)",
+    !!skillLinked && skillLinks.every(p => fs.realpathSync(p) === fs.realpathSync(centralSkill)) && !relinkToasts.some(t => /warning|error/.test(t.kind)),
+    {links: skillLinks.map(p => [p, isLink(p)]), toasts: relinkToasts});
+  await settle(() => log().slice(logBefore).includes(expectedPaste), "the second notice", 3000);
+
+  // ---- Two jobs: Alt+↓ moves the first below the second; List / Cards is saved
+  await ctrlShiftO();
+  await settle(() => isOpen(), "Jobs reopened");
+  await click(byId("jobs-new"));
+  await settle(() => cdp.evaluate(`document.activeElement === ${byId("jobs-new-title")}`), "the new job title input");
+  await cdp.send("Input.insertText", {text: "İkinci iş"});
+  await press("Enter", "Enter", 13);
+  const two = await settle(async () => readJob("ikinci-is") !== null && (await rowSlugs("#jobs-list .jobs-row[data-slug]")).length === 2, "two jobs in the list");
+  const before = await rowSlugs("#jobs-list .jobs-row[data-slug]");
+  results.check("a second job is listed next to the first", !!two, before);
+  if (two) {
+    const [first, second] = before;
+    await click(modalRow(first), "the first job row");
+    await settle(() => cdp.evaluate(`document.activeElement === ${modalRow(first)}`), "the first row focused");
+    await press("ArrowDown", "ArrowDown", 40, 1); // Alt
+    const moved = await settle(async () => JSON.stringify(await rowSlugs("#jobs-list .jobs-row[data-slug]")) === JSON.stringify([second, first]), "the moved row");
+    const order = await storedOrder();
+    results.check("Alt+↓ moves the first job below the second and saves jobsOrder", !!moved && Array.isArray(order) && order.indexOf(second) < order.indexOf(first) && order.indexOf(first) >= 0,
+      {rows: await rowSlugs("#jobs-list .jobs-row[data-slug]"), jobsOrder: order, focused: await cdp.evaluate(`document.activeElement?.dataset?.slug ?? document.activeElement?.id`)});
+  }
+  await click(byId("jobs-view-cards"));
+  const cards = await settle(async () => await cdp.evaluate(`localStorage.getItem("jobsView")`) === "cards" && (await rowSlugs("#jobs-list .jobs-card[data-slug]")).length === 2, "the Cards view");
+  results.check("Cards shows the jobs as cards, in the saved order, and saves jobsView", !!cards && JSON.stringify(await rowSlugs("#jobs-list .jobs-card[data-slug]")) === JSON.stringify((await storedOrder()) ?? before),
+    {jobsView: await cdp.evaluate(`localStorage.getItem("jobsView")`), cards: await rowSlugs("#jobs-list .jobs-card[data-slug]")});
+  await click(byId("jobs-view-list"));
+  const list = await settle(async () => await cdp.evaluate(`localStorage.getItem("jobsView")`) === "list" && (await rowSlugs("#jobs-list .jobs-row[data-slug]")).length === 2, "the List view");
+  results.check("List switches back and saves jobsView", !!list, {jobsView: await cdp.evaluate(`localStorage.getItem("jobsView")`)});
+
+  // ---- A hand-made file whose name is not a slug is listed; ticking the second of two equal items flips that line
+  const handSlug = "HBY-347";
+  const handTitle = "HBY-347 hand-made";
+  const handContent = `# ${handTitle}\n\n- [ ] Run tests\n- [ ] Run tests\n`;
+  fs.writeFileSync(path.join(jobsDir, `${handSlug}.md`), handContent);
+  const handRow = await settle(async () => await text(`${modalRow(handSlug)}?.querySelector(".jobs-name")`) === handTitle, "the hand-made job in the list", 10000);
+  results.check(`a hand-made ${handSlug}.md appears in the Jobs list`, !!handRow, {rows: await rowSlugs("#jobs-list .jobs-row[data-slug]"), files: fs.readdirSync(jobsDir)});
+  if (handRow) {
+    await click(modalRow(handSlug), "the hand-made job row");
+    const handReady = await settle(async () => await text(byId("jobs-detail-title")) === handTitle
+      && await cdp.evaluate(`[...${byId("jobs-checklist")}.querySelectorAll(".jobs-check")].filter(b => !b.disabled).length`) === 2, "the hand-made job's two checkboxes");
+    if (handReady) await click(`${byId("jobs-checklist")}.querySelectorAll(".jobs-check")[1]`, "the second Run tests checkbox");
+    const secondTicked = await settle(() => readJob(handSlug) === handContent.replace(/- \[ \] Run tests\n$/, "- [x] Run tests\n"), "the second line ticked");
+    results.check("ticking the second of two equal items writes - [x] on that line only", !!handReady && !!secondTicked, {file: readJob(handSlug), detail: await text(byId("jobs-detail-title"))});
+  }
+  await click(byId("jobs-close"));
+  results.check("Jobs closes with its close button", !!await settle(async () => !await isOpen(), "Jobs closed"));
+
+  const errorToasts = (await toasts()).filter(t => t.kind.includes("toast-error"));
+  results.check("Jobs showed no error toast", errorToasts.length === 0, errorToasts.slice(0, 3));
+  results.check("Jobs logged no uncaught exception or console error", pageErrors.length === 0, pageErrors.slice(0, 5));
+  return storedOrder();
+}
+
 // Every process the run started (Electron, xvfb-run, PTY shells, the stub claude) is gone. PTY
 // children live in their own sessions, so the process group alone does not cover them; they all
 // carry the temp folder in their arguments (HOME paths, --user-data-dir).
@@ -1093,6 +1326,7 @@ async function run(results, {packaged, home, tempRoot}) {
 
   console.log(`--- First start (${packaged ? "packaged" : "checkout"}): saved data, isolation, UI`);
   let created;
+  let jobsOrderSaved = null;
   const first = await startApp({...launchSpec, env});
   try {
     const url = await first.cdp.evaluate("location.href");
@@ -1107,6 +1341,7 @@ async function run(results, {packaged, home, tempRoot}) {
     created = await checkNewSession(first.cdp, results, home);
     await checkTerminalFind(first.cdp, results);
     await checkLearn(first.cdp, results, home, created);
+    jobsOrderSaved = await checkJobs(first.cdp, results, home, created);
     await checkReload(first.cdp, results, home, created);
 
     if (packaged) {
@@ -1139,6 +1374,8 @@ async function run(results, {packaged, home, tempRoot}) {
     results.check("seeded and new sessions are saved across a restart", sessions.some(s => s.id === SEEDED_ID), sessions.map(s => s.name));
     const stored = await second.cdp.evaluate(`localStorage.getItem("sidebarWidth")`);
     results.check("localStorage survives the restart", stored === SEEDED_STORAGE.sidebarWidth, stored);
+    const jobsOrder = JSON.parse(await second.cdp.evaluate(`localStorage.getItem("jobsOrder")`) ?? "null");
+    results.check("the Jobs order saved with Alt+↓ survives the restart", !!jobsOrderSaved && JSON.stringify(jobsOrder) === JSON.stringify(jobsOrderSaved), {saved: jobsOrderSaved, read: jobsOrder});
     await waitFor(() => second.cdp.evaluate(`document.querySelectorAll(".xterm-rows").length > 0`), "a terminal in the restored panes", 30000);
     const restored = JSON.parse(await second.cdp.evaluate(`localStorage.getItem("workspaces")`));
     // Only the first start's renderer can have put this session in the layout: the seed does not know it
