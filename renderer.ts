@@ -1,4 +1,5 @@
 import {FitAddon} from "@xterm/addon-fit";
+import {SearchAddon} from "@xterm/addon-search";
 import {Terminal} from "xterm";
 import {buildPathPaste} from "./attach-paste";
 import {pasteFromClipboard, sanitizePaste} from "./clipboard-paste";
@@ -11,6 +12,7 @@ import {FileView, PersistedSession, Project, QuickOpenFile, SessionConfig, Sessi
 import {isStandaloneProject, STANDALONE_PROJECT_ID, STANDALONE_PROJECT_NAME} from "./project-constants";
 import {buildSidebar, buildStandaloneGroup, SidebarGroup, filterSidebarGroup, formatAge, moveProjectInOrder} from "./sidebar-model";
 import {isClaudeSessionReady, isCopyKey, resyncViewport} from "./terminal-utils";
+import {findCountLabel, isFindKey} from "./terminal-find";
 import {needsWaitingNotice, parseWaitingNoticeMode, WaitingNoticeMode, waitingNoticeTargets} from "./session-status";
 import {formatAgo, formatResetIn, LimitWindow, STALE_AFTER_MS, ToolLimits, windowView} from "./usage-limits";
 import {CUSTOM_EDITOR_ID, DEFAULT_EDITOR_ID, EDITOR_PRESETS, editorName, NO_EDITOR_ID} from "./editor-presets";
@@ -752,7 +754,7 @@ function attachClipboard(term: Terminal, element: HTMLElement) {
     term.paste(sanitizePaste(e.clipboardData.getData("text/plain")));
   }, {capture: true});
   term.onSelectionChange(() => {
-    if (!term.hasSelection()) return;
+    if (!term.hasSelection() || findSelecting) return;
     window.agentyard.invoke("clipboard-write-text", term.getSelection())
       .catch((error) => console.error("Copying the terminal selection failed:", error));
   });
@@ -905,10 +907,15 @@ function createTerminalUI(sessionId: string) {
     theme: themeColors,
     scrollSensitivity: terminalSettings.scrollSpeed || 1,
     linkHandler: terminalLinkHandler,
+    // SearchAddon highlights matches with registerDecoration, still a proposed API in xterm 5.3
+    allowProposedApi: true,
   });
 
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
+  const searchAddon = new SearchAddon();
+  term.loadAddon(searchAddon);
+  terminalFinds.set(sessionId, {addon: searchAddon, bar: null});
 
   const sessionElement = document.createElement("div");
   sessionElement.className = "session-wrapper";
@@ -940,6 +947,120 @@ function createTerminalUI(sessionId: string) {
 
   return { terminal: term, fitAddon, element: sessionElement };
 }
+
+// Find in terminal (Ctrl+Shift+F): every session terminal carries a SearchAddon; its find bar is
+// built on first use, over the top right of the terminal
+interface TerminalFind {
+  addon: SearchAddon;
+  bar: HTMLElement | null;
+}
+const terminalFinds = new Map<string, TerminalFind>();
+// A match is shown as a selection, which copy-on-select would otherwise put on the clipboard
+let findSelecting = false;
+const FIND_DECORATIONS = {
+  matchBackground: "#623315",
+  activeMatchBackground: "#515c6a",
+  activeMatchBorder: "#d18616",
+  matchOverviewRuler: "#d18616",
+  activeMatchColorOverviewRuler: "#a0a0a0",
+};
+
+function runFind(find: TerminalFind, query: string, backwards: boolean, incremental = false) {
+  const caseSensitive = find.bar?.querySelector(".terminal-find-case")?.classList.contains("active") ?? false;
+  findSelecting = true;
+  try {
+    if (!query) {
+      find.addon.clearDecorations();
+      setFindCount(find, query, -1, 0);
+      return;
+    }
+    const options = {caseSensitive, incremental, decorations: FIND_DECORATIONS};
+    const found = backwards ? find.addon.findPrevious(query, options) : find.addon.findNext(query, options);
+    if (!found) setFindCount(find, query, -1, 0);
+  } catch (error) {
+    console.error("Terminal find failed:", error);
+  } finally {
+    findSelecting = false;
+  }
+}
+
+function setFindCount(find: TerminalFind, query: string, resultIndex: number, resultCount: number) {
+  const count = find.bar?.querySelector(".terminal-find-count");
+  if (count) count.textContent = findCountLabel(query, resultIndex, resultCount);
+}
+
+function buildTerminalFindBar(sessionId: string, find: TerminalFind): HTMLElement {
+  const bar = document.createElement("div");
+  bar.className = "terminal-find hidden";
+  bar.innerHTML = `
+    <input class="terminal-find-input" type="text" placeholder="Find" spellcheck="false" aria-label="Find in terminal">
+    <button class="terminal-find-case" title="Match Case" aria-label="Match Case">Aa</button>
+    <span class="terminal-find-count"></span>
+    <button class="terminal-find-prev" title="Previous Match (Shift+Enter)" aria-label="Previous Match">&#8593;</button>
+    <button class="terminal-find-next" title="Next Match (Enter)" aria-label="Next Match">&#8595;</button>
+    <button class="terminal-find-close" title="Close (Escape)" aria-label="Close">&#215;</button>`;
+  const input = bar.querySelector<HTMLInputElement>(".terminal-find-input")!;
+  input.addEventListener("input", () => runFind(find, input.value, false, true));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      runFind(find, input.value, e.shiftKey);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeTerminalFind(sessionId);
+    }
+  });
+  bar.querySelector(".terminal-find-case")?.addEventListener("click", (e) => {
+    (e.currentTarget as HTMLElement).classList.toggle("active");
+    runFind(find, input.value, false);
+    input.focus();
+  });
+  bar.querySelector(".terminal-find-prev")?.addEventListener("click", () => { runFind(find, input.value, true); input.focus(); });
+  bar.querySelector(".terminal-find-next")?.addEventListener("click", () => { runFind(find, input.value, false); input.focus(); });
+  bar.querySelector(".terminal-find-close")?.addEventListener("click", () => closeTerminalFind(sessionId));
+  find.addon.onDidChangeResults(({resultIndex, resultCount}) => setFindCount(find, input.value, resultIndex, resultCount));
+  return bar;
+}
+
+function openTerminalFind(sessionId: string) {
+  const find = terminalFinds.get(sessionId);
+  const element = sessions.get(sessionId)?.element;
+  if (!find || !element) return;
+  if (!find.bar) find.bar = buildTerminalFindBar(sessionId, find);
+  if (find.bar.parentElement !== element) element.appendChild(find.bar);
+  find.bar.classList.remove("hidden");
+  const input = find.bar.querySelector<HTMLInputElement>(".terminal-find-input")!;
+  // Text selected in the terminal becomes the query, as in VS Code
+  const selection = sessions.get(sessionId)?.terminal?.getSelection() ?? "";
+  if (selection && !selection.includes("\n")) input.value = selection;
+  input.focus();
+  input.select();
+  if (input.value) runFind(find, input.value, false, true);
+}
+
+function closeTerminalFind(sessionId: string) {
+  const find = terminalFinds.get(sessionId);
+  if (!find?.bar) return;
+  find.bar.classList.add("hidden");
+  find.addon.clearDecorations();
+  sessions.get(sessionId)?.terminal?.focus();
+}
+
+function disposeTerminalFind(sessionId: string) {
+  terminalFinds.get(sessionId)?.bar?.remove();
+  terminalFinds.delete(sessionId);
+}
+
+// Capture phase, so Ctrl+Shift+F works while a terminal has focus
+window.addEventListener("keydown", (e) => {
+  if (isFindKey(e)) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (isOtherModalOpen("")) return;
+    if (activeSessionId) openTerminalFind(activeSessionId);
+  }
+}, true);
 
 // [Image #N] in a Claude terminal opens a preview when clicked
 function registerImageLinks(sessionId: string, term: Terminal) {
@@ -5090,6 +5211,7 @@ function closeSession(sessionId: string) {
   if (session.terminal) {
     session.terminal.dispose();
   }
+  disposeTerminalFind(sessionId);
 
   // Remove tab
   document.getElementById(`tab-${sessionId}`)?.remove();
@@ -5134,6 +5256,7 @@ function deleteSession(sessionId: string) {
   if (session.terminal) {
     session.terminal.dispose();
   }
+  disposeTerminalFind(sessionId);
   document.getElementById(`tab-${sessionId}`)?.remove();
   document.getElementById(`sidebar-${sessionId}`)?.remove();
   disposeSideShell(sessionId);
@@ -5296,6 +5419,7 @@ window.agentyard.on("session-deleted", (sessionId: string) => {
   if (session) {
     if (session.element) session.element.remove();
     if (session.terminal) session.terminal.dispose();
+    disposeTerminalFind(sessionId);
     document.getElementById(`tab-${sessionId}`)?.remove();
     document.getElementById(`sidebar-${sessionId}`)?.remove();
     disposeSideShell(sessionId);

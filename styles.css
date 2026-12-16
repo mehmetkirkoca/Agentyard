@@ -1510,6 +1510,64 @@ body {
     @apply block;
   }
 
+  /* Find in terminal (Ctrl+Shift+F), like VS Code's find widget */
+  .terminal-find {
+    @apply absolute flex items-center gap-1 z-10;
+    top: 6px;
+    right: 18px; /* clear of the terminal's scrollbar */
+    padding: 4px 6px;
+    background-color: var(--vsc-widget);
+    border: 1px solid var(--vsc-widget-border);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+    border-radius: 3px;
+    font-size: 12px;
+    color: var(--vsc-fg);
+  }
+
+  .terminal-find.hidden {
+    display: none;
+  }
+
+  .terminal-find-input {
+    width: 200px;
+    padding: 2px 6px;
+    background-color: var(--vsc-input);
+    border: 1px solid var(--vsc-input-border);
+    color: var(--vsc-fg);
+    outline: none;
+  }
+
+  .terminal-find-input:focus {
+    border-color: var(--vsc-focus);
+  }
+
+  .terminal-find button {
+    @apply flex items-center justify-center;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 4px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: var(--vsc-fg);
+    background: transparent;
+  }
+
+  .terminal-find button:hover {
+    background-color: var(--vsc-hover);
+  }
+
+  .terminal-find-case.active {
+    border-color: var(--vsc-focus);
+    background-color: var(--vsc-active-focus);
+  }
+
+  .terminal-find-count {
+    min-width: 64px;
+    padding: 0 4px;
+    color: var(--vsc-fg-muted);
+    white-space: nowrap;
+  }
+
   /* Modal (VS Code dialog) */
   .modal-overlay {
     @apply fixed inset-0 flex items-start justify-center z-50;

@@ -48,6 +48,7 @@
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-search": "^0.15.0",
     "electron-store": "^11.0.0",
     "node-pty": "^1.1.0",
     "simple-git": "^4.0.2",

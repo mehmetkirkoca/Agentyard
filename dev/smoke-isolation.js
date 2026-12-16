@@ -497,6 +497,50 @@ async function checkNewSession(cdp, results, home) {
   return created;
 }
 
+// Ctrl+Shift+F as real key events: the find bar opens over the active terminal, finds the text
+// typed earlier, leaves the clipboard alone, and Escape gives the focus back to the terminal
+async function checkTerminalFind(cdp, results) {
+  const keyEvent = (type, key, code, keyCode, modifiers) =>
+    cdp.send("Input.dispatchKeyEvent", {type, key, code, windowsVirtualKeyCode: keyCode, modifiers});
+  const press = async (key, code, keyCode, modifiers = 0) => {
+    await keyEvent("rawKeyDown", key, code, keyCode, modifiers);
+    await keyEvent("keyUp", key, code, keyCode, modifiers);
+  };
+  const bar = `[...document.querySelectorAll(".terminal-find")].find(b => b.offsetParent !== null)`;
+  const pageErrors = [];
+  cdp.listeners.push((method, params) => {
+    if (method === "Runtime.consoleAPICalled" && params.type === "error") pageErrors.push(params.args.map(a => a.value ?? a.description).join(" "));
+  });
+  const clipboardKeep = "smoke-clipboard-kept";
+  await cdp.evaluate(`window.agentyard.invoke("clipboard-write-text", ${JSON.stringify(clipboardKeep)})`);
+
+  await press("F", "KeyF", 70, 2 | 8); // Ctrl+Shift
+  const opened = await waitFor(() => cdp.evaluate(`!!${bar} && document.activeElement === ${bar}.querySelector(".terminal-find-input")`), "the focused find bar", 5000).catch(() => false);
+  results.check("Ctrl+Shift+F opens the find bar with its input focused", !!opened);
+  if (!opened) return;
+
+  // The dropped path stays on screen (the stub redraws over the typed echo): Turkish text, too
+  const query = "Sürüklenen Dosya";
+  await cdp.send("Input.insertText", {text: query});
+  const count = await waitFor(async () => {
+    const label = await cdp.evaluate(`${bar}.querySelector(".terminal-find-count").textContent`);
+    return /^\d+\/\d+$/.test(label) ? label : null;
+  }, "a match count", 5000).catch(() => null);
+  results.check("typing in the find bar finds the terminal text", !!count, count ?? {
+    label: await cdp.evaluate(`${bar}.querySelector(".terminal-find-count").textContent`),
+    query: await cdp.evaluate(`${bar}.querySelector(".terminal-find-input").value`),
+    consoleErrors: pageErrors,
+  });  // Decorations are drawn on the next render frame
+  const highlighted = await waitFor(() => cdp.evaluate(`${bar}.parentElement.querySelectorAll(".xterm-decoration").length > 0`), "the match decoration", 3000).catch(() => false);
+  results.check("the match is highlighted in the terminal", !!highlighted, highlighted ? undefined : await cdp.evaluate(`${bar}.parentElement.querySelector(".xterm")?.innerHTML.match(/class="[^"]*decoration[^"]*"/g) ?? []`));
+  results.check("finding does not overwrite the clipboard", await cdp.evaluate(`window.agentyard.invoke("clipboard-read-text")`) === clipboardKeep);
+
+  await press("Enter", "Enter", 13);
+  await press("Escape", "Escape", 27);
+  const closed = await waitFor(() => cdp.evaluate(`!${bar} && document.activeElement?.classList.contains("xterm-helper-textarea")`), "the closed find bar", 5000).catch(() => false);
+  results.check("Escape closes the find bar and focuses the terminal", !!closed);
+}
+
 // A reload re-runs the preload and the renderer while the PTY lives on in main: IPC, the preload API,
 // the terminal and the keyboard path must all work again, with real output as the evidence.
 async function checkReload(cdp, results, home, created) {
@@ -607,6 +651,7 @@ async function run(results, {packaged, home, tempRoot}) {
     // xterm draws in requestAnimationFrame: without frames PTY output arrives but never reaches the DOM
     results.check("the page gets animation frames", await first.cdp.evaluate(`new Promise(r => { requestAnimationFrame(() => r(true)); setTimeout(() => r(false), 2000); })`));
     created = await checkNewSession(first.cdp, results, home);
+    await checkTerminalFind(first.cdp, results);
     await checkReload(first.cdp, results, home, created);
 
     if (packaged) {
