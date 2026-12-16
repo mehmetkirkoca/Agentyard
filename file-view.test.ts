@@ -24,7 +24,7 @@ describe("readViewableFile", () => {
   });
 
   it("refuses a path that climbs out of the root", async () => {
-    expect((await readViewableFile(root, "../outside.txt")).kind).toBe("error");
+    expect(await readViewableFile(root, "../outside.txt")).toEqual({kind: "error", message: "File is outside the project directories"});
   });
 
   it("refuses a sibling folder that shares the root's name prefix", async () => {
@@ -55,6 +55,6 @@ describe("readViewableFile", () => {
 
   it("returns an error for a missing file or a folder", async () => {
     expect((await readViewableFile(root, "gone.ts")).kind).toBe("error");
-    expect((await readViewableFile(root, "src")).kind).toBe("error");
+    expect(await readViewableFile(root, "src")).toEqual({kind: "error", message: "Not a file"});
   });
 });

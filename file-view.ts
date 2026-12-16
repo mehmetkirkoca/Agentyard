@@ -15,9 +15,9 @@ export async function readViewableFile(root: string, rel: string): Promise<FileV
   try {
     const realRoot = await fs.promises.realpath(root);
     const real = await fs.promises.realpath(path.join(root, rel));
-    if (!real.startsWith(realRoot + path.sep)) return {kind: "error", message: "Dosya proje dizininin dışında"};
+    if (!real.startsWith(realRoot + path.sep)) return {kind: "error", message: "File is outside the project directories"};
     const stat = await fs.promises.stat(real);
-    if (!stat.isFile()) return {kind: "error", message: "Bu bir dosya değil"};
+    if (!stat.isFile()) return {kind: "error", message: "Not a file"};
     if (stat.size > MAX_VIEW_BYTES) return {kind: "too-large", size: stat.size};
     const data = await fs.promises.readFile(real);
     if (data.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return {kind: "binary"};

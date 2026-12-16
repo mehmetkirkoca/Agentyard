@@ -145,21 +145,21 @@
     <div id="notes-modal" class="modal-overlay hidden">
       <div class="modal session-modal notes-modal">
         <div class="session-modal-header">
-          <h2 class="modal-title">Notlar</h2>
-          <button id="notes-close" class="session-modal-close" title="Kapat (Esc)" aria-label="Kapat">×</button>
+          <h2 class="modal-title">Notes</h2>
+          <button id="notes-close" class="session-modal-close" title="Close (Esc)" aria-label="Close">×</button>
         </div>
         <div class="notes-body">
           <div class="notes-sidebar">
-            <button id="notes-new" class="notes-new-btn">+ Yeni not</button>
+            <button id="notes-new" class="notes-new-btn">+ New note</button>
             <div id="notes-list" class="notes-list"></div>
           </div>
           <div class="notes-editor">
-            <div id="notes-empty" class="notes-empty">Not yok, + ile ekle</div>
+            <div id="notes-empty" class="notes-empty">No notes yet, add one with +</div>
             <div id="notes-editor-toolbar" class="notes-editor-toolbar hidden">
               <span id="notes-updated" class="notes-updated"></span>
-              <button id="notes-delete" class="btn-danger notes-delete-btn">Sil</button>
+              <button id="notes-delete" class="btn-danger notes-delete-btn">Delete</button>
             </div>
-            <textarea id="notes-textarea" class="notes-textarea hidden" spellcheck="false" placeholder="Notunu yaz..."></textarea>
+            <textarea id="notes-textarea" class="notes-textarea hidden" spellcheck="false" placeholder="Write your note..."></textarea>
           </div>
         </div>
       </div>
@@ -169,14 +169,14 @@
     <div id="quick-open-modal" class="modal-overlay hidden">
       <div class="modal session-modal quick-open-modal">
         <div id="quick-open-search" class="quick-open-search">
-          <input id="quick-open-input" class="quick-open-input" type="text" spellcheck="false" autocomplete="off" placeholder="Dosya adı yaz...">
+          <input id="quick-open-input" class="quick-open-input" type="text" spellcheck="false" autocomplete="off" placeholder="Type a file name...">
           <div id="quick-open-results" class="quick-open-results"></div>
           <div id="quick-open-status" class="quick-open-status"></div>
         </div>
         <div id="quick-open-viewer" class="quick-open-viewer hidden">
           <div class="session-modal-header">
             <h2 id="quick-open-viewer-title" class="modal-title quick-open-viewer-title"></h2>
-            <button id="quick-open-back" class="session-modal-close" title="Listeye dön (Esc)" aria-label="Listeye dön">×</button>
+            <button id="quick-open-back" class="session-modal-close" title="Back to the list (Esc)" aria-label="Back to the list">×</button>
           </div>
           <div id="quick-open-notice" class="quick-open-notice hidden"></div>
           <div id="quick-open-content" class="quick-open-content">

@@ -8,7 +8,7 @@ export interface Note {
   updatedAt: number;
 }
 
-export const UNTITLED_NOTE = "Başlıksız not";
+export const UNTITLED_NOTE = "Untitled note";
 /** Guards the store against a runaway paste; far beyond any hand-written note. */
 export const MAX_NOTE_LENGTH = 1_000_000;
 

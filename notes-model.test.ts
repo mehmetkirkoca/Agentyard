@@ -11,6 +11,7 @@ describe("noteTitle", () => {
   });
 
   it("falls back for an empty or blank note", () => {
+    expect(UNTITLED_NOTE).toBe("Untitled note");
     expect(noteTitle("")).toBe(UNTITLED_NOTE);
     expect(noteTitle("  \n\t\n")).toBe(UNTITLED_NOTE);
   });

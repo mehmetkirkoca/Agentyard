@@ -1139,7 +1139,7 @@ let notesReturnFocus: HTMLElement | null = null;
 
 const notesModal = () => document.getElementById("notes-modal");
 const isNotesOpen = () => notesModal()?.classList.contains("hidden") === false;
-const noteDate = (ms: number) => new Date(ms).toLocaleString("tr-TR", {dateStyle: "short", timeStyle: "short"});
+const noteDate = (ms: number) => new Date(ms).toLocaleString("en-GB", {dateStyle: "short", timeStyle: "short"});
 
 function rememberSelectedNote(id: string | null) {
   selectedNoteId = id;
@@ -1179,7 +1179,7 @@ function renderNoteEditor(loadContent = true) {
   if (!note || !textarea) return;
   if (loadContent && textarea.value !== note.content) textarea.value = note.content;
   const updated = document.getElementById("notes-updated");
-  if (updated) updated.textContent = `Son düzenleme: ${noteDate(note.updatedAt)}`;
+  if (updated) updated.textContent = `Last edited: ${noteDate(note.updatedAt)}`;
 }
 
 async function flushNoteSave(): Promise<void> {
@@ -1254,7 +1254,7 @@ document.getElementById("notes-new")?.addEventListener("click", async () => {
 
 document.getElementById("notes-delete")?.addEventListener("click", async () => {
   const note = notes.find(n => n.id === selectedNoteId);
-  if (!note || !confirm(`"${noteTitle(note.content)}" notu silinsin mi?`)) return;
+  if (!note || !confirm(`Delete the note "${noteTitle(note.content)}"?`)) return;
   if (noteSaveTimer !== null) {
     clearTimeout(noteSaveTimer);
     noteSaveTimer = null;
@@ -1352,8 +1352,8 @@ function renderQuickOpenResults() {
       const remove = document.createElement("button");
       remove.className = "quick-open-item-remove";
       remove.textContent = "×";
-      remove.title = "Son açılanlardan çıkar";
-      remove.setAttribute("aria-label", "Son açılanlardan çıkar");
+      remove.title = "Remove from recent files";
+      remove.setAttribute("aria-label", "Remove from recent files");
       remove.addEventListener("click", (e) => {
         e.stopPropagation();
         void removeQuickOpenRecent(file);
@@ -1366,10 +1366,10 @@ function renderQuickOpenResults() {
   }));
   list.querySelector(".quick-open-item.active")?.scrollIntoView({block: "nearest"});
   const notes: string[] = [];
-  if (quickOpenScanning) notes.push("Taranıyor…");
-  if (quickOpenTruncated) notes.push("Liste kısaltıldı (dizin başına 20.000 dosya)");
-  if (query.trim() && quickOpenShown.length === 0 && !quickOpenScanning) notes.push("Eşleşen dosya yok");
-  if (!query.trim() && quickOpenShown.length === 0) notes.push("Son açılan dosya yok, aramak için yaz");
+  if (quickOpenScanning) notes.push("Scanning…");
+  if (quickOpenTruncated) notes.push("List truncated (20,000 files per directory)");
+  if (query.trim() && quickOpenShown.length === 0 && !quickOpenScanning) notes.push("No matching files");
+  if (!query.trim() && quickOpenShown.length === 0) notes.push("No recent files, type to search");
   status.textContent = notes.join(" · ");
 }
 
@@ -1396,7 +1396,7 @@ function showQuickOpenSearch() {
 async function openQuickOpen() {
   const projectId = activeSessionId ? sessions.get(activeSessionId)?.meta.projectId : undefined;
   if (!projectId) {
-    showToast("Açık bir session yok", "info");
+    showToast("No open session", "info");
     return;
   }
   if (isQuickOpenOpen()) {
@@ -1455,7 +1455,7 @@ async function openQuickOpenFile(file: QuickOpenFile) {
   const text = document.getElementById("quick-open-text");
   if (gutter) gutter.textContent = "";
   if (text) text.textContent = "";
-  showQuickOpenNotice("Yükleniyor…");
+  showQuickOpenNotice("Loading…");
   (document.getElementById("quick-open-back") as HTMLElement | null)?.focus();
   let view: FileView;
   try {
@@ -1475,12 +1475,12 @@ async function openQuickOpenFile(file: QuickOpenFile) {
     content?.scrollTo(0, 0);
   } else if (view.kind === "too-large") {
     quickOpenRecent = [file, ...quickOpenRecent.filter(f => fileKey(f) !== fileKey(file))];
-    showQuickOpenNotice(`Dosya çok büyük (${(view.size / (1024 * 1024)).toFixed(1)} MB), gösterilmiyor`);
+    showQuickOpenNotice(`File is too large (${(view.size / (1024 * 1024)).toFixed(1)} MB), not shown`);
   } else if (view.kind === "binary") {
     quickOpenRecent = [file, ...quickOpenRecent.filter(f => fileKey(f) !== fileKey(file))];
-    showQuickOpenNotice("Binary dosya, gösterilmiyor");
+    showQuickOpenNotice("Binary file, not shown");
   } else {
-    showQuickOpenNotice(`Dosya açılamadı: ${view.message}`);
+    showQuickOpenNotice(`Could not open the file: ${view.message}`);
   }
 }
 
