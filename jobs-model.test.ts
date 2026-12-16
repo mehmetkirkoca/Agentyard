@@ -40,7 +40,7 @@ describe("parseJob", () => {
     expect(job.items.map(i => [i.text, i.done])).toEqual([["a", true], ["b", false]]);
     expect(parseJob("---\nsessions: garbage\n---\n", "fb").sessions).toEqual([]);
     expect(() => parseJob("", "fb")).not.toThrow();
-    expect(parseJob("", "fb")).toEqual({title: "fb", sessions: [], items: []});
+    expect(parseJob("", "fb")).toEqual({title: "fb", sessions: [], items: [], notes: ""});
   });
 });
 
@@ -142,7 +142,7 @@ describe("jobTemplate", () => {
   it("parses back", () => {
     const t = jobTemplate("X", "2026-12-16");
     const job = parseJob(t, "fb");
-    expect(job).toEqual({title: "X", created: "2026-12-16", sessions: [], items: []});
+    expect(job).toEqual({title: "X", created: "2026-12-16", sessions: [], items: [], notes: ""});
     expect(t).toContain("## Notes");
   });
 });
@@ -185,5 +185,26 @@ describe("assertions", () => {
     expect(assertItemText(" a ")).toBe("a");
     for (const v of ["  ", "a\r\nb", "a".repeat(501), undefined]) expect(() => assertItemText(v)).toThrow();
     expect(assertItemText("a".repeat(500))).toHaveLength(500);
+  });
+});
+
+describe("parseJob notes", () => {
+  const head = ["---", "title: T", "---", "# T", "", "- [ ] a", ""];
+  it("returns the text under ## Notes", () => {
+    expect(parseJob([...head, "## Notes", "", "Some note", ""].join("\n"), "x").notes).toBe("Some note");
+  });
+  it("is empty when there is no Notes section", () => {
+    expect(parseJob(head.join("\n"), "x").notes).toBe("");
+    expect(parseJob([...head, "## notes", "lower case"].join("\n"), "x").notes).toBe("");
+  });
+  it("keeps inner blank lines", () => {
+    expect(parseJob([...head, "## Notes", "one", "", "", "two", ""].join("\n"), "x").notes).toBe("one\n\n\ntwo");
+  });
+  it("handles CRLF", () => {
+    expect(parseJob([...head, "## Notes", "one", "", "two", ""].join("\r\n"), "x").notes).toBe("one\n\ntwo");
+  });
+  it("stops at the next ## section and ignores other sections", () => {
+    const content = [...head, "## Before", "ignored", "## Notes", "kept", "## Other", "not kept"].join("\n");
+    expect(parseJob(content, "x").notes).toBe("kept");
   });
 });

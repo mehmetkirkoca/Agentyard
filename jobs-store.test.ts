@@ -42,6 +42,14 @@ describe("createJob", () => {
 });
 
 describe("listJobs", () => {
+  it("carries the notes of each job", () => {
+    createJob(dir, "Alpha", "2026-12-16");
+    fs.appendFileSync(path.join(dir, "alpha.md"), "Remember the flag\n");
+    createJob(dir, "Beta", "2026-12-16");
+    const byslug = Object.fromEntries(listJobs(dir).map(j => [j.slug, j.notes]));
+    expect(byslug).toEqual({alpha: "Remember the flag", beta: ""});
+  });
+
   it("skips dotfiles and non-md files, sorted by slug", () => {
     createJob(dir, "Zed", "2026-12-16");
     createJob(dir, "Alpha", "2026-12-16");

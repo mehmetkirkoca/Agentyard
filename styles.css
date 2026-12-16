@@ -2708,6 +2708,23 @@ body {
     min-width: 0;
   }
 
+  .jobs-notes {
+    max-height: 160px;
+    overflow-y: auto;
+    padding: 8px;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--vsc-fg);
+    border: 1px solid var(--vsc-border);
+    border-radius: 6px;
+  }
+
+  .jobs-notes.jobs-notes-empty {
+    color: var(--vsc-fg-muted);
+  }
+
   .jobs-sessions {
     @apply flex flex-col;
     gap: 6px;

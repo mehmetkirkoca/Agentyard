@@ -2,7 +2,7 @@ import {slugify} from "./learn-model";
 import {SessionStatus} from "./types";
 
 export interface JobItem { text: string; done: boolean; line: number }
-export interface ParsedJob { title: string; created?: string; sessions: string[]; items: JobItem[] }
+export interface ParsedJob { title: string; created?: string; sessions: string[]; items: JobItem[]; notes: string }
 export type JobLabel = "Needs approval" | "Done" | "Running" | "Unseen" | "Paused";
 
 const MAX_TITLE_LENGTH = 200;
@@ -42,6 +42,14 @@ function parseList(value: string): string[] {
   return m[1].split(",").map(s => unquote(s.trim()).trim()).filter(Boolean);
 }
 
+// Text under the first exact "## Notes" heading up to the next "## " heading (or the end), trimmed.
+function parseNotes(lines: string[], from: number): string {
+  const start = lines.findIndex((line, i) => i >= from && line === "## Notes");
+  if (start < 0) return "";
+  const end = notesStart(lines, start + 1);
+  return lines.slice(start + 1, end).join("\n").trim();
+}
+
 export function parseJob(content: string, fallbackTitle: string): ParsedJob {
   const lines = splitLines(content);
   const fmEnd = frontmatterEnd(lines);
@@ -67,6 +75,7 @@ export function parseJob(content: string, fallbackTitle: string): ParsedJob {
     created: fm.created || undefined,
     sessions: parseList(fm.sessions ?? ""),
     items,
+    notes: parseNotes(lines, bodyStart),
   };
 }
 

@@ -300,6 +300,30 @@ describe("Jobs sidebar section wiring", () => {
   });
 });
 
+describe("Jobs notes wiring", () => {
+  const notesCode = () => {
+    const start = source.indexOf('document.getElementById("jobs-notes")');
+    return start < 0 ? "" : source.slice(start, source.indexOf("jobs-sessions", start));
+  };
+
+  it("has #jobs-notes in index.html", () => {
+    expect(html).toContain('id="jobs-notes"');
+  });
+
+  it("sets the notes through textContent and never innerHTML", () => {
+    const code = notesCode();
+    expect(code).toMatch(/notes\.textContent = /);
+    expect(code).not.toContain("innerHTML");
+  });
+
+  it("styles the notes block as wrapped, scrollable text", () => {
+    const rule = /\.jobs-notes \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(rule).toContain("white-space: pre-wrap");
+    expect(rule).toMatch(/max-height/);
+    expect(rule).toMatch(/overflow-y: auto/);
+  });
+});
+
 describe("Jobs main-process wiring", () => {
   it("unlinks a deleted session from its job, logs a failure, then tells the renderer", () => {
     const handler = mainHandler("delete-session");

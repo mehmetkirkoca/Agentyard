@@ -1202,6 +1202,12 @@ async function checkJobs(cdp, results, home, created) {
     if (handReady) await click(`${byId("jobs-checklist")}.querySelectorAll(".jobs-check")[1]`, "the second Run tests checkbox");
     const secondTicked = await settle(() => readJob(handSlug) === handContent.replace(/- \[ \] Run tests\n$/, "- [x] Run tests\n"), "the second line ticked");
     results.check("ticking the second of two equal items writes - [x] on that line only", !!handReady && !!secondTicked, {file: readJob(handSlug), detail: await text(byId("jobs-detail-title"))});
+    if (secondTicked) {
+      results.check("a job without notes shows the placeholder in #jobs-notes", !!await settle(async () => (await text(byId("jobs-notes"))).startsWith("No notes."), "the notes placeholder"));
+      fs.appendFileSync(path.join(jobsDir, `${handSlug}.md`), "\n## Notes\n\nSmoke note <b>raw</b>\n");
+      const notesShown = await settle(async () => await text(byId("jobs-notes")) === "Smoke note <b>raw</b>", "the notes written into the file");
+      results.check("notes written into the job file appear in #jobs-notes as plain text", !!notesShown, {notes: await text(byId("jobs-notes"))});
+    }
   }
   await click(byId("jobs-close"));
   results.check("Jobs closes with its close button", !!await settle(async () => !await isOpen(), "Jobs closed"));

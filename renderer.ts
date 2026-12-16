@@ -2376,6 +2376,14 @@ function renderJobDetail(view: JobRowView | undefined) {
       return row;
     })));
 
+  // Notes are agent-written text: shown as plain text only.
+  const notes = document.getElementById("jobs-notes");
+  if (notes) {
+    const text = view.job.notes ?? "";
+    notes.textContent = text || "No notes. Use Open file to add some.";
+    notes.classList.toggle("jobs-notes-empty", !text);
+  }
+
   const sessionList = document.getElementById("jobs-sessions");
   sessionList?.replaceChildren(...(view.job.sessions.length === 0
     ? [jobsEl("span", "jobs-muted", "No sessions linked yet. Link one with + Link in the sidebar's JOBS section.")]
