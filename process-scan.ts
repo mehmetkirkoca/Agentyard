@@ -14,6 +14,10 @@ const CLI_JS_SUFFIX = "@anthropic-ai/claude-code/cli.js";
 // Env markers of Claude processes started by this app; the legacy FleetCode marker is kept for
 // processes started before the rename to Agentyard.
 const OWN_SESSION_ENV_PREFIXES = ["AGENTYARD_SESSION_ID=", "FLEETCODE_SESSION_ID="];
+// The Learn assistant is no session's agent (it runs without AGENTYARD_SESSION_ID) but is still this
+// app's own process: main sets this marker in its env so it never counts as an external Claude.
+export const LEARN_ASSISTANT_ENV = "AGENTYARD_LEARN_ASSISTANT";
+const OWN_ENV_ENTRIES = [`${LEARN_ASSISTANT_ENV}=1`];
 
 export function parseClaudeCmdline(argv: string[]): { isClaude: boolean; sessionUuid?: string } {
   if (argv.length === 0) return {isClaude: false};
@@ -108,7 +112,7 @@ export function scanClaudeProcesses(procRoot?: string, sessionsDir?: string): Cl
       } catch {
         // unreadable environ: keep as external
       }
-      if (env.some(e => OWN_SESSION_ENV_PREFIXES.some(prefix => e.startsWith(prefix)))) continue;
+      if (env.some(e => OWN_SESSION_ENV_PREFIXES.some(prefix => e.startsWith(prefix)) || OWN_ENV_ENTRIES.includes(e))) continue;
 
       const cwd = fs.readlinkSync(path.join(dir, "cwd")).replace(/ \(deleted\)$/, "");
       // A uuid-less command line (plain `claude`) is identified from Claude Code's registry

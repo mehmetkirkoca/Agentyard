@@ -26,6 +26,8 @@ const SEEDED_STORAGE = {sidebarWidth: "333", projectOrder: JSON.stringify(["proj
 const STUB_MARK = "SMOKE_STUB_READY";
 // The stub's own echo is rendered by xterm, which drops nothing: the input log holds the raw bytes
 const STUB_LOG = "stub-input.log";
+// Each stub start appends "STUB_START <arguments>" (the arguments may span lines)
+const STUB_ARGS_LOG = "stub-args.log";
 
 function refuseRealHome() {
   const home = process.env.HOME;
@@ -112,10 +114,12 @@ function seedHome(home) {
   fs.mkdirSync(bin);
   const stub = path.join(bin, "claude");
   // No Claude account exists here. The stub keeps the terminal raw so paste bytes reach the log unchanged.
+  // It reports the PTY size it was started with ("rows cols"): the Learn assistant's first fit.
   fs.writeFileSync(stub, `#!/bin/bash
 if [ "$1" = mcp ]; then echo "No MCP servers configured."; exit 0; fi
+printf 'STUB_START %s\\n' "$*" >> "$HOME/${STUB_ARGS_LOG}"
 [[ "$*" =~ [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} ]]
-printf '\\r\\n${STUB_MARK} %s\\r\\n' "\${BASH_REMATCH[0]}"
+printf '\\r\\n${STUB_MARK} %s size=%s\\r\\n' "\${BASH_REMATCH[0]}" "$(stty size)"
 printf '\\033[?2004h'
 stty raw -echo
 exec tee -a "$HOME/${STUB_LOG}"
@@ -541,6 +545,456 @@ async function checkTerminalFind(cdp, results) {
   results.check("Escape closes the find bar and focuses the terminal", !!closed);
 }
 
+// Learn (Ctrl+Shift+L) in the real window, driven like a user: the modal and its focus, the files it
+// writes, the preview, live updates from outside, the conflict bar, and the assistant panel. `claude`
+// is the stub above here (no account, no network): the panel must show the stub's output, the shell's
+// error or the exited bar. When the stub runs, its launch flags, first size and lifecycle (kept across
+// close/open, keys reach it, New conversation restarts it cleanly, Switch pastes the context without
+// an Enter, an exit shows the exited bar and its New conversation starts a fresh process) are checked
+// as well, with a concept edited and read back after each change of the assistant's state.
+async function checkLearn(cdp, results, home, created) {
+  const learn = path.join(home, ".agentyard", "learn");
+  const fileOf = (rel) => path.join(learn, ...rel.split("/"));
+  const readDisk = (rel) => { try { return fs.readFileSync(fileOf(rel), "utf8"); } catch { return null; } };
+  const writeDisk = (rel, content) => {
+    fs.mkdirSync(path.dirname(fileOf(rel)), {recursive: true});
+    fs.writeFileSync(fileOf(rel), content);
+  };
+  const keyEvent = (type, key, code, keyCode, modifiers) =>
+    cdp.send("Input.dispatchKeyEvent", {type, key, code, windowsVirtualKeyCode: keyCode, modifiers});
+  const press = async (key, code, keyCode, modifiers = 0) => {
+    await keyEvent("rawKeyDown", key, code, keyCode, modifiers);
+    await keyEvent("keyUp", key, code, keyCode, modifiers);
+  };
+  const ctrlShiftL = () => press("L", "KeyL", 76, 2 | 8);
+  // A real mouse click on the element an expression returns (scrolled into view first). The click must
+  // land on that element: a toast over it (kept open while the pointer rests on it) is waited out
+  // after moving the pointer away, anything else covering it fails the click.
+  const click = async (expr, what) => {
+    const locate = () => cdp.evaluate(`(() => {
+      const el = ${expr};
+      if (!el) return null;
+      el.scrollIntoView({block: "nearest"});
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return null;
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return {x, y, covered: !!hit && !el.contains(hit), byToast: !!hit?.closest(".toast"), hit: hit?.outerHTML.slice(0, 120)};
+    })()`);
+    let pos = await locate();
+    if (!pos) throw new Error(`nothing visible to click: ${what ?? expr}`);
+    if (pos.covered && pos.byToast) {
+      await cdp.send("Input.dispatchMouseEvent", {type: "mouseMoved", x: 1, y: 1});
+      pos = await waitFor(async () => { const p = await locate(); return p && !p.covered ? p : null; }, `the toast over ${what ?? expr} to close`, 10000);
+    }
+    if (pos.covered) throw new Error(`${what ?? expr} is covered by ${pos.hit}`);
+    await cdp.send("Input.dispatchMouseEvent", {type: "mousePressed", x: pos.x, y: pos.y, button: "left", clickCount: 1});
+    await cdp.send("Input.dispatchMouseEvent", {type: "mouseReleased", x: pos.x, y: pos.y, button: "left", clickCount: 1});
+  };
+  const byId = (id) => `document.getElementById(${JSON.stringify(id)})`;
+  const listItem = (text) => `[...document.querySelectorAll("#learn-list .notes-item")].find(b => b.textContent.includes(${JSON.stringify(text)}))`;
+  const shown = (id) => cdp.evaluate(`!!${byId(id)} && !${byId(id)}.classList.contains("hidden") && ${byId(id)}.offsetParent !== null`);
+  const isOpen = () => cdp.evaluate(`!${byId("learn-modal")}.classList.contains("hidden")`);
+  const listText = () => cdp.evaluate(`${byId("learn-list")}.textContent`);
+  const textarea = () => cdp.evaluate(`${byId("learn-textarea")}.value`);
+  const mode = () => cdp.evaluate(`${byId("learn-mode-edit")}.classList.contains("active") ? "edit" : "preview"`);
+  const typeAtEnd = async (text) => {
+    await cdp.evaluate(`(() => { const t = ${byId("learn-textarea")}; t.focus(); t.setSelectionRange(t.value.length, t.value.length); })()`);
+    await cdp.send("Input.insertText", {text});
+  };
+  const settle = (fn, what, ms = 5000) => waitFor(fn, what, ms).catch(() => false);
+  const check = async (name, fn) => {
+    try {
+      const {ok, detail} = await fn();
+      results.check(name, ok, detail);
+      return ok;
+    } catch (error) {
+      results.check(name, false, error.message);
+      return false;
+    }
+  };
+
+  // What the page reports while Learn is driven: uncaught exceptions, console errors, toasts, dialogs
+  const pageErrors = [];
+  const dialogs = [];
+  let acceptDialogs = false;
+  cdp.listeners.push((method, params) => {
+    if (method === "Runtime.exceptionThrown") pageErrors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+    if (method === "Runtime.consoleAPICalled" && params.type === "error") pageErrors.push(params.args.map(a => a.value ?? a.description).join(" "));
+    if (method === "Page.javascriptDialogOpening") {
+      dialogs.push(params.message);
+      cdp.send("Page.handleJavaScriptDialog", {accept: acceptDialogs}).catch(() => {});
+    }
+  });
+  await cdp.evaluate(`(() => {
+    window.__smokeToasts = [];
+    new MutationObserver(records => {
+      for (const r of records) for (const n of r.addedNodes) {
+        if (n.classList?.contains("toast")) window.__smokeToasts.push({kind: n.className, text: n.textContent});
+      }
+    }).observe(document.body, {childList: true, subtree: true});
+  })()`);
+  const toasts = () => cdp.evaluate("window.__smokeToasts");
+
+  // ---- Open and close with the shortcut, from a focused terminal
+  const terminalFocused = `!!document.activeElement?.classList.contains("xterm-helper-textarea") && !document.activeElement.closest("#learn-modal")`;
+  results.check("a session terminal has focus before Learn opens", await cdp.evaluate(terminalFocused));
+  await ctrlShiftL();
+  const opened = await settle(() => isOpen(), "the Learn modal");
+  results.check("Ctrl+Shift+L opens Learn while a terminal has focus", !!opened);
+  if (!opened) return;
+  const focusInside = await settle(() => cdp.evaluate(`!!document.activeElement?.closest("#learn-modal")`), "focus inside Learn");
+  results.check("focus moves into the Learn modal", !!focusInside, focusInside ? undefined : await cdp.evaluate(`document.activeElement?.outerHTML.slice(0, 120)`));
+  const defaults = await settle(() => readDisk("reading-list.md") !== null && readDisk("assistant-instructions.md") !== null, "the Learn default files");
+  results.check("opening Learn creates reading-list.md and assistant-instructions.md", !!defaults, fs.existsSync(learn) ? fs.readdirSync(learn) : "no learn folder");
+
+  // ---- The assistant panel: whatever `claude` does here, it must end in a known state
+  const panel = await settle(async () => {
+    const state = await cdp.evaluate(`({
+      host: ${byId("learn-assistant-host")}.textContent,
+      error: ${byId("learn-assistant-error")}.classList.contains("hidden") ? null : ${byId("learn-assistant-error")}.textContent,
+      exited: !${byId("learn-assistant-exited")}.classList.contains("hidden"),
+      context: ${byId("learn-assistant-context")}.textContent,
+      rows: ${byId("learn-assistant-host")}.querySelectorAll(".xterm-rows > div").length,
+      // xterm sizes .xterm-screen to cols cells; a cell is the width of one of the 32 measured "W"s
+      cols: (() => {
+        const host = ${byId("learn-assistant-host")};
+        const screen = host.querySelector(".xterm-screen")?.getBoundingClientRect().width;
+        const measure = host.querySelector(".xterm-char-measure-element")?.getBoundingClientRect().width;
+        return screen && measure ? Math.round(screen / (measure / 32)) : null;
+      })(),
+    })`);
+    if (state.host.includes(STUB_MARK)) return {...state, kind: "stub claude started"};
+    if (state.error) return {...state, kind: "start failed"};
+    if (state.exited) return {...state, kind: "assistant exited"};
+    if (/login|log in|sign in|not found|command not found/i.test(state.host)) return {...state, kind: "shell error or login screen"};
+    return null;
+  }, "the assistant panel to settle", 15000);
+  results.check("the assistant panel shows the started agent, its error or the exited bar", !!panel, panel ? panel.kind : await cdp.evaluate(`${byId("learn-assistant")}.textContent.slice(0, 300)`));
+  if (panel?.kind === "stub claude started") {
+    const size = /size=(\d+) (\d+)/.exec(panel.host);
+    const first = size ? {rows: Number(size[1]), cols: Number(size[2])} : null;
+    results.check("the assistant starts with a plausible terminal size", !!first && first.cols >= 20 && first.rows >= 5, {first, shown: {rows: panel.rows, cols: panel.cols}});
+    results.check("the assistant starts with the size of its visible terminal", !!first && first.rows === panel.rows && first.cols === panel.cols, {first, shown: {rows: panel.rows, cols: panel.cols}});
+    const args = fs.readFileSync(path.join(home, STUB_ARGS_LOG), "utf8").split("STUB_START ").pop();
+    const flags = ["--safe-mode", "--permission-mode acceptEdits", `--append-system-prompt-file ${path.join(learn, "assistant-instructions.md")}`];
+    results.check("the assistant is launched with --safe-mode, acceptEdits and the instructions file", flags.every(f => args.includes(f)), args.slice(0, 300));
+    results.check("the assistant's first message names the session Learn was opened from", args.includes(`Kaynak session: ${created.name}`), args.slice(-300));
+    results.check("the panel shows the context session", panel.context === `Context: ${created.name}`, panel.context);
+  } else if (panel) {
+    results.skip("the assistant's first size and launch flags", `the panel is in state "${panel.kind}", not running the stub`);
+  }
+
+  await press("N", "KeyN", 78, 2 | 8);
+  await sleep(400);
+  results.check("Ctrl+Shift+N does nothing while Learn is open", await isOpen() && !await shown("notes-modal"));
+
+  await ctrlShiftL();
+  const closedByKey = await settle(async () => !await isOpen() && await cdp.evaluate(terminalFocused), "Learn closed with the terminal focused");
+  results.check("Ctrl+Shift+L closes Learn and gives the focus back to the terminal", !!closedByKey);
+  await ctrlShiftL();
+  if (!await settle(() => isOpen(), "Learn reopened")) {
+    results.check("Learn reopens", false);
+    return;
+  }
+
+  // ---- The assistant outlives closing the modal, takes keys (Escape included) and restarts cleanly
+  if (panel?.kind === "stub claude started") {
+    const starts = () => fs.readFileSync(path.join(home, STUB_ARGS_LOG), "utf8").split("STUB_START ").filter(a => a.includes("--safe-mode")).length;
+    const log = () => { try { return fs.readFileSync(path.join(home, STUB_LOG), "utf8"); } catch { return ""; } };
+    results.check("closing and reopening Learn keeps the same assistant", starts() === 1 && await cdp.evaluate(`${byId("learn-assistant-host")}.textContent.includes(${JSON.stringify(STUB_MARK)})`), {starts: starts()});
+    await click(`${byId("learn-assistant-host")}.querySelector(".xterm-screen")`, "the assistant terminal");
+    await cdp.send("Input.insertText", {text: "smoke-learn-input"});
+    results.check("typing in the assistant terminal reaches its process", !!await settle(() => log().includes("smoke-learn-input"), "the assistant input"));
+    const logBeforeEscape = log().length;
+    await press("Escape", "Escape", 27);
+    const escaped = await settle(() => log().slice(logBeforeEscape).includes("\x1b"), "Escape in the assistant", 3000);
+    results.check("Escape in the assistant terminal goes to the assistant and keeps Learn open", !!escaped && await isOpen());
+    await click(byId("learn-assistant-new"));
+    const restarted = await settle(async () => starts() === 2 && await cdp.evaluate(`${byId("learn-assistant-host")}.textContent.includes(${JSON.stringify(STUB_MARK)})`), "the restarted assistant", 10000);
+    await sleep(500);
+    results.check("New conversation starts a new assistant and does not show it as exited", !!restarted && !await shown("learn-assistant-exited"), {
+      starts: starts(),
+      exitedBar: await shown("learn-assistant-exited"),
+      rows: (await cdp.evaluate(`${byId("learn-assistant-host")}.querySelector(".xterm-rows")?.textContent ?? ""`)).replace(/\s+/g, " ").slice(0, 300),
+    });
+  }
+
+  // ---- A new concept opens in Edit and saves itself 400 ms after typing
+  const conceptRel = "Linux performance/accept-queue.md";
+  await click(byId("learn-new"));
+  await settle(() => cdp.evaluate(`document.activeElement === ${byId("learn-new-topic")}`), "the topic input");
+  await cdp.send("Input.insertText", {text: "Linux performance"});
+  await click(byId("learn-new-title"));
+  await cdp.send("Input.insertText", {text: "Accept Queue"});
+  await press("Enter", "Enter", 13);
+  const createdOnDisk = await settle(() => readDisk(conceptRel) !== null, "the new concept file");
+  results.check("+ New concept creates Linux performance/accept-queue.md", !!createdOnDisk, fs.existsSync(learn) ? fs.readdirSync(learn) : undefined);
+  await check("a new concept opens in Edit with the editor focused", async () => {
+    const ok = await settle(async () => await mode() === "edit" && await shown("learn-textarea") && await cdp.evaluate(`document.activeElement === ${byId("learn-textarea")}`), "the editor");
+    return {ok: !!ok, detail: ok ? undefined : {mode: await mode(), active: await cdp.evaluate(`document.activeElement?.id`)}};
+  });
+
+  const typed = "\nTanım: three-way handshake'i tamamlanmış, accept() bekleyen bağlantıların kuyruğu.\n";
+  await typeAtEnd(typed);
+  const typedAt = Date.now();
+  await sleep(100);
+  const early = readDisk(conceptRel);
+  const saved = await settle(() => readDisk(conceptRel)?.includes(typed.trim()), "the typed text on disk", 4000);
+  results.check("typed text is saved after the 400 ms pause, not on each keystroke", !early?.includes(typed.trim()) && !!saved, {savedAfterMs: Date.now() - typedAt});
+
+  await check("the status select offers New / Studying / Learned", async () => {
+    const labels = await cdp.evaluate(`[...${byId("learn-status")}.options].map(o => o.textContent)`);
+    return {ok: JSON.stringify(labels) === JSON.stringify(["○ New", "● Studying", "✓ Learned"]), detail: labels};
+  });
+  await cdp.evaluate(`(() => { const s = ${byId("learn-status")}; s.value = "studying"; s.dispatchEvent(new Event("change", {bubbles: true})); })()`);
+  const studying = await settle(async () => /^status: studying$/m.test(readDisk(conceptRel) ?? "") && (await listText()).includes("● Accept Queue"), "status studying");
+  results.check("Studying writes status: studying and marks the list with ●", !!studying, {file: readDisk(conceptRel)?.slice(0, 80), list: await listText()});
+
+  // ---- Preview: heading, table, no images, links through the confirmed flow
+  await typeAtEnd([
+    "",
+    "| Kuyruk | Komut |",
+    "|---|---|",
+    "| accept queue | ss -lnt |",
+    "",
+    "![diyagram](https://learn.invalid/diyagram.png)",
+    "",
+    "[Kaynak](https://learn.invalid/accept-queue)",
+    "",
+  ].join("\n"));
+  await settle(() => readDisk(conceptRel)?.includes("ss -lnt"), "the table on disk", 4000);
+  await click(byId("learn-mode-preview"));
+  await check("Preview renders the heading and the table", async () => {
+    const ok = await settle(() => cdp.evaluate(`(() => {
+      const p = ${byId("learn-preview")};
+      return !p.classList.contains("hidden") && p.querySelector("h1")?.textContent === "Accept Queue"
+        && p.querySelector("table th")?.textContent === "Kuyruk" && p.querySelector("table td")?.textContent === "accept queue";
+    })()`), "the rendered note");
+    return {ok: !!ok, detail: ok ? undefined : await cdp.evaluate(`${byId("learn-preview")}.innerHTML.slice(0, 300)`)};
+  });
+  results.check("a Markdown image renders as text, not <img>", await cdp.evaluate(`!${byId("learn-preview")}.querySelector("img") && ${byId("learn-preview")}.textContent.includes("[image: diyagram]")`));
+  const hrefBefore = await cdp.evaluate("location.href");
+  const dialogsBefore = dialogs.length;
+  await click(`${byId("learn-preview")}.querySelector('a[href^="https://learn.invalid/"]')`, "the preview link");
+  const asked = await settle(() => dialogs.length > dialogsBefore, "the link confirmation", 3000);
+  await sleep(400);
+  results.check("a preview link asks before opening and does not navigate the window", !!asked && dialogs[dialogs.length - 1].includes("https://learn.invalid/accept-queue") && await cdp.evaluate("location.href") === hrefBefore, {dialog: dialogs[dialogs.length - 1], href: await cdp.evaluate("location.href")});
+
+  // ---- Live updates from outside the app
+  writeDisk("Node.js internals/event-loop.md", "---\nstatus: learned\n---\n# event loop\n\nlibuv'un döngüsü.\n");
+  const external = await settle(async () => (await listText()).includes("✓ event loop"), "the externally written concept in the list", 10000);
+  results.check("a concept written from outside appears in the list by itself", !!external, await listText());
+
+  const refreshed = (readDisk(conceptRel) ?? "") + "\nDışarıdan eklendi: SYN queue ayrı bir kuyruk.\n";
+  writeDisk(conceptRel, refreshed);
+  const previewRefreshed = await settle(() => cdp.evaluate(`${byId("learn-preview")}.textContent.includes("Dışarıdan eklendi")`), "the refreshed preview", 10000);
+  results.check("an outside change to the open note refreshes the preview when nothing is pending", !!previewRefreshed);
+
+  // ---- Conflicts: an outside write under a pending edit, then the autosave racing an outside write
+  await click(byId("learn-mode-edit"));
+  await settle(async () => await mode() === "edit", "Edit mode");
+  await typeAtEnd("Yerel satır A\n");
+  writeDisk(conceptRel, (readDisk(conceptRel) ?? "") + "Dış satır B\n");
+  const conflictA = await settle(() => shown("learn-conflict"), "the conflict bar", 10000);
+  results.check("an outside write under an unsaved edit raises the conflict bar", !!conflictA);
+  results.check("the pending edit did not overwrite the outside write", readDisk(conceptRel).includes("Dış satır B") && !readDisk(conceptRel).includes("Yerel satır A"));
+
+  // While the bar is up, nothing may switch or change: each attempt is refused with a toast
+  if (conflictA) {
+    const diskBefore = readDisk(conceptRel);
+    const toastsBefore = (await toasts()).length;
+    const attempts = [
+      ["select another concept", () => click(listItem("event loop"))],
+      ["switch to Reading", () => click(byId("learn-tab-reading"))],
+      ["switch to Preview", () => click(byId("learn-mode-preview"))],
+      ["change the status", () => cdp.evaluate(`(() => { const s = ${byId("learn-status")}; s.value = "learned"; s.dispatchEvent(new Event("change", {bubbles: true})); })()`)],
+      ["Delete", () => click(byId("learn-delete"))],
+      ["New concept", () => click(byId("learn-new"))],
+    ];
+    const dialogsBeforeAttempts = dialogs.length;
+    for (const [, attempt] of attempts) await attempt();
+    await sleep(500);
+    const after = await cdp.evaluate(`({
+      text: ${byId("learn-textarea")}.value,
+      mode: ${byId("learn-mode-edit")}.classList.contains("active") ? "edit" : "preview",
+      reading: ${byId("learn-tab-reading")}.classList.contains("active"),
+      status: ${byId("learn-status")}.value,
+      newForm: !${byId("learn-new-form")}.classList.contains("hidden"),
+    })`);
+    const refused = (await toasts()).slice(toastsBefore).filter(t => t.text.includes("Resolve the file conflict"));
+    results.check("while the conflict bar is up, select / tab / mode / status / Delete / New are refused with a toast",
+      refused.length === attempts.length && after.text.includes("Yerel satır A") && after.mode === "edit" && !after.reading
+        && after.status === "studying" && !after.newForm && dialogs.length === dialogsBeforeAttempts && readDisk(conceptRel) === diskBefore,
+      {refusedToasts: refused.length, attempts: attempts.length, after: {...after, text: undefined}, dialogs: dialogs.slice(dialogsBeforeAttempts)});
+  }
+
+  await click(byId("learn-conflict-keep"));
+  const kept = await settle(async () => readDisk(conceptRel).includes("Yerel satır A") && !await shown("learn-conflict"), "Keep mine");
+  results.check("Keep mine writes the local text and clears the bar", !!kept && !readDisk(conceptRel).includes("Dış satır B"), readDisk(conceptRel).slice(-120));
+
+  writeDisk(conceptRel, (readDisk(conceptRel) ?? "") + "Dış satır C\n");
+  await typeAtEnd("Yerel satır D\n");
+  const conflictB = await settle(() => shown("learn-conflict"), "the conflict bar", 10000);
+  await sleep(800); // past the 400 ms autosave
+  results.check("the autosave cannot overwrite an outside write made just before typing", !!conflictB && readDisk(conceptRel).includes("Dış satır C") && !readDisk(conceptRel).includes("Yerel satır D"), readDisk(conceptRel).slice(-120));
+  await click(byId("learn-conflict-reload"));
+  const reloaded = await settle(async () => !await shown("learn-conflict") && (await textarea()).includes("Dış satır C") && !(await textarea()).includes("Yerel satır D"), "Reload");
+  results.check("Reload takes the disk version and clears the bar", !!reloaded);
+
+  // ---- The reading list: a checkbox in the preview toggles its own line
+  writeDisk("reading-list.md", "# Reading list\n\n- [ ] Systems Performance (kitap)\n- [ ] x\n- [ ] Son satır\n");
+  await click(byId("learn-tab-reading"));
+  const boxes = await settle(async () => await cdp.evaluate(`${byId("learn-preview")}.querySelectorAll("input[data-task-index]").length`) === 3 ? 3 : 0, "the reading list checkboxes", 8000);
+  results.check("the Reading tab opens the reading list in Preview with its checkboxes", boxes === 3 && await mode() === "preview");
+  if (boxes === 3) {
+    await click(`${byId("learn-preview")}.querySelector('input[data-task-index="1"]')`, "the second checkbox");
+    const ticked = await settle(() => readDisk("reading-list.md")?.includes("- [x] x"), "the ticked line on disk");
+    const lines = readDisk("reading-list.md");
+    results.check("ticking a box writes - [x] on its own line only", !!ticked && lines.includes("- [ ] Systems Performance (kitap)") && lines.includes("- [ ] Son satır"), lines);
+    results.check("the ticked box is drawn checked", !!await settle(() => cdp.evaluate(`${byId("learn-preview")}.querySelector('input[data-task-index="1"]')?.checked === true`), "the checked box", 3000));
+  }
+
+  // ---- A Turkish title: ASCII slug for the file, Turkish title in the list
+  await click(byId("learn-tab-concepts"));
+  await settle(async () => await cdp.evaluate(`${byId("learn-tab-concepts")}.classList.contains("active")`), "the Concepts tab");
+  await click(byId("learn-new"));
+  await cdp.evaluate(`(() => { const t = ${byId("learn-new-topic")}; t.value = "Linux performance"; })()`);
+  await click(byId("learn-new-title"));
+  await cdp.send("Input.insertText", {text: "Çalışma Kuyruğu"});
+  await press("Enter", "Enter", 13);
+  const turkish = await settle(async () => readDisk("Linux performance/calisma-kuyrugu.md") !== null && (await listText()).includes("○ Çalışma Kuyruğu"), "the Turkish concept");
+  results.check("\"Çalışma Kuyruğu\" is saved as calisma-kuyrugu.md and listed with its Turkish title", !!turkish && readDisk("Linux performance/calisma-kuyrugu.md").includes("# Çalışma Kuyruğu"), await listText());
+
+  // ---- Selecting a concept opens it in Preview; a very large note previews as plain text
+  writeDisk("Linux performance/buyuk-not.md", `---\nstatus: new\n---\n# Büyük not\n\n${"- [ ] satır **kalın**\n".repeat(11000)}`);
+  await settle(async () => (await listText()).includes("Büyük not"), "the large note in the list", 10000);
+  await click(listItem("Büyük not"), "the large note");
+  const plain = await settle(async () => await mode() === "preview" && await cdp.evaluate(`(() => {
+    const p = ${byId("learn-preview")};
+    return !p.classList.contains("hidden") && p.textContent.includes("too large to preview") && !!p.querySelector("pre") && !p.querySelector("strong, input");
+  })()`), "the plain-text preview", 8000);
+  results.check("selecting a concept opens it in Preview; a note over 200,000 characters previews as plain text", !!plain);
+
+  // ---- Deleting the last concept of a topic removes the topic folder
+  await click(listItem("event loop"), "the event loop concept");
+  await settle(async () => await cdp.evaluate(`${byId("learn-preview")}.textContent.includes("libuv")`), "the event loop note");
+  acceptDialogs = true;
+  const dialogsBeforeDelete = dialogs.length;
+  await click(byId("learn-delete"));
+  const deleted = await settle(async () => !fs.existsSync(path.join(learn, "Node.js internals")) && !(await listText()).includes("Node.js internals"), "the deleted topic");
+  acceptDialogs = false;
+  results.check("deleting the last concept of a topic removes the file and the topic folder", !!deleted && (dialogs[dialogsBeforeDelete] ?? "").includes("Delete the concept \"event loop\""), {dialog: dialogs[dialogsBeforeDelete], left: fs.readdirSync(learn)});
+
+  // ---- The assistant's switch and exit paths; the left side keeps working through each state change
+  const conceptEditWorks = async (line) => {
+    await click(listItem("Accept Queue"), "the Accept Queue concept");
+    await settle(async () => await cdp.evaluate(`${byId("learn-preview")}.textContent.includes("Yerel satır A") || ${byId("learn-textarea")}.value.includes("Yerel satır A")`), "the Accept Queue note");
+    await click(byId("learn-mode-edit"));
+    await settle(async () => await mode() === "edit", "Edit mode");
+    await typeAtEnd(`${line}\n`);
+    const onDisk = await settle(() => readDisk(conceptRel)?.includes(line), "the edit on disk", 4000);
+    await click(byId("learn-mode-preview"));
+    const shownBack = await settle(() => cdp.evaluate(`${byId("learn-preview")}.textContent.includes(${JSON.stringify(line)})`), "the edit in the preview", 4000);
+    return !!onDisk && !!shownBack;
+  };
+  if (panel?.kind === "stub claude started") {
+    const starts = () => fs.readFileSync(path.join(home, STUB_ARGS_LOG), "utf8").split("STUB_START ").filter(a => a.includes("--safe-mode")).length;
+    const log = () => { try { return fs.readFileSync(path.join(home, STUB_LOG), "utf8"); } catch { return ""; } };
+    // The stub assistant (exec'd into tee) carries main's marker and this run's HOME: only processes this run started
+    const assistantPids = () => {
+      const pids = [];
+      for (const entry of fs.readdirSync("/proc")) {
+        if (!/^\d+$/.test(entry)) continue;
+        try {
+          if (fs.readFileSync(`/proc/${entry}/comm`, "utf8").trim() !== "tee") continue;
+          const env = fs.readFileSync(`/proc/${entry}/environ`, "utf8").split("\0");
+          if (env.includes("AGENTYARD_LEARN_ASSISTANT=1") && env.includes(`HOME=${home}`)) pids.push(Number(entry));
+        } catch {
+          // gone or not ours
+        }
+      }
+      return pids;
+    };
+
+    // Switch: open Learn from the other session, so the assistant's context differs from it
+    await ctrlShiftL();
+    await settle(async () => !await isOpen(), "Learn closed");
+    await cdp.evaluate(`document.querySelector(${JSON.stringify(`#tabs .tab[data-session-id="${SEEDED_ID}"]`)}).click(); 1`);
+    await ctrlShiftL();
+    await settle(() => isOpen(), "Learn reopened from the seeded session");
+    // The button shows (disabled) while the reopen's start call is in flight: wait until it takes clicks
+    const switchShown = await settle(async () => await shown("learn-assistant-switch") && !await cdp.evaluate(`${byId("learn-assistant-switch")}.disabled`), "the enabled Switch button", 8000);
+    results.check("opening Learn from another session shows Switch to this session", !!switchShown, await cdp.evaluate(`${byId("learn-assistant-context")}.textContent`));
+    if (switchShown) {
+      const logBefore = log().length;
+      const toastsBefore = (await toasts()).length;
+      await click(byId("learn-assistant-switch"));
+      const pasted = await settle(() => /\x1b\[200~Agentyard Learn bağlamı\. · Kaynak session: Kayıtlı Oturum · Proje: Kayıtlı Proje · [^\r\n]*Bu bir bağlam bildirimidir[^\r\n]*\x1b\[201~/.test(log().slice(logBefore)), "the pasted context in the assistant", 5000);
+      await sleep(800); // well past the 150 ms after which the old code pressed Enter
+      const received = log().slice(logBefore);
+      results.check("Switch pastes the one-line context into the assistant (bracketed) and sends no Enter", !!pasted && !received.includes("\r") && !received.includes("\n"), JSON.stringify(received.slice(0, 400)));
+      const label = await cdp.evaluate(`${byId("learn-assistant-context")}.textContent`);
+      const toast = (await toasts()).slice(toastsBefore).find(t => t.text.includes("Context pasted into the assistant. Press Enter to send it."));
+      results.check("Switch updates the context label, hides itself and tells the user to press Enter", label === `Context: ${SEEDED_NAME}` && !!toast && !await shown("learn-assistant-switch"), {label, toasts: (await toasts()).slice(toastsBefore)});
+    }
+
+    // Exit: the process ends on its own; its output stays readable under the exited bar
+    const oldPids = await settle(async () => { const p = assistantPids(); return p.length === 1 ? p : null; }, "the running assistant process", 5000);
+    results.check("the running assistant carries the AGENTYARD_LEARN_ASSISTANT marker", !!oldPids, assistantPids());
+    if (oldPids) {
+      process.kill(oldPids[0], "SIGTERM");
+      const exited = await settle(async () => await shown("learn-assistant-exited") && await cdp.evaluate(`${byId("learn-assistant-host")}.textContent.includes(${JSON.stringify(STUB_MARK)})`), "the exited bar over the kept output", 8000);
+      results.check("an assistant that exits shows the exited bar and keeps its output", !!exited, {bar: await shown("learn-assistant-exited"), host: (await cdp.evaluate(`${byId("learn-assistant-host")}.textContent`)).replace(/\s+/g, " ").slice(0, 200)});
+      results.check("editing a concept works while the assistant has exited (written and read back)", await conceptEditWorks("Asistan kapandıktan sonra yazıldı"), readDisk(conceptRel)?.slice(-160));
+
+      const startsBefore = starts();
+      await click(byId("learn-assistant-exited-new"));
+      const fresh = await settle(async () => {
+        const pids = assistantPids();
+        return starts() === startsBefore + 1 && pids.length === 1 && pids[0] !== oldPids[0] && !await shown("learn-assistant-exited")
+          && await cdp.evaluate(`${byId("learn-assistant-host")}.textContent.includes(${JSON.stringify(STUB_MARK)})`) ? pids : null;
+      }, "the new assistant after the exited bar", 10000);
+      results.check("New conversation on the exited bar starts a new assistant process and hides the bar", !!fresh, {starts: starts() - startsBefore, pids: assistantPids(), old: oldPids[0], bar: await shown("learn-assistant-exited")});
+      results.check("editing a concept works after the assistant restarted (written and read back)", await conceptEditWorks("Yeni konuşmadan sonra yazıldı"), readDisk(conceptRel)?.slice(-160));
+    }
+  } else {
+    results.skip("the assistant's Switch and exit paths", `the panel is in state "${panel?.kind}", not running the stub`);
+    results.check("editing a concept works next to the assistant panel (written and read back)", await conceptEditWorks("Asistan panelinin yanında yazıldı"), readDisk(conceptRel)?.slice(-160));
+  }
+
+  // ---- Escape from the list closes the modal
+  await cdp.evaluate(`${listItem("Accept Queue")}.focus()`);
+  results.check("a list item can hold the focus", await cdp.evaluate(`!!document.activeElement?.closest("#learn-list")`));
+  await press("Escape", "Escape", 27);
+  const closedByEscape = await settle(async () => !await isOpen(), "Learn closed with Escape", 3000);
+  results.check("Escape closes Learn when the focus is in the list", !!closedByEscape);
+  // The Switch check showed the seeded session in the pane: show the created one again, as the reload
+  // check expects (only sessions shown in a pane are reopened after a reload)
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(`#tabs .tab[data-session-id="${created.id}"]`)})?.click(); 1`);
+  await settle(() => cdp.evaluate(`!!document.querySelector(${JSON.stringify(`#tabs .tab.active[data-session-id="${created.id}"]`)})`), "the created session's tab", 5000);
+
+  const errorToasts = (await toasts()).filter(t => t.kind.includes("toast-error"));
+  results.check("Learn showed no error toast", errorToasts.length === 0, errorToasts.slice(0, 3));
+  results.check("Learn logged no uncaught exception or console error", pageErrors.length === 0, pageErrors.slice(0, 5));
+}
+
+// Every process the run started (Electron, xvfb-run, PTY shells, the stub claude) is gone. PTY
+// children live in their own sessions, so the process group alone does not cover them; they all
+// carry the temp folder in their arguments (HOME paths, --user-data-dir).
+async function checkNothingLeft(results, app, tempRoot, label) {
+  const survivors = () => {
+    const found = [];
+    for (const args of [["-af", tempRoot], ["-a", "-g", String(app.child.pid)]]) {
+      const out = childProcess.spawnSync("pgrep", args, {encoding: "utf8"}).stdout.trim();
+      if (out) found.push(...out.split("\n").filter(l => !l.startsWith(`${process.pid} `)));
+    }
+    return found.length ? found : null;
+  };
+  const left = await waitFor(async () => !survivors(), "the app's processes to exit", 8000).then(() => null, () => survivors());
+  results.check(`no process of the ${label} is left running (Electron, shells, claude)`, !left, left?.slice(0, 5));
+}
+
 // A reload re-runs the preload and the renderer while the PTY lives on in main: IPC, the preload API,
 // the terminal and the keyboard path must all work again, with real output as the evidence.
 async function checkReload(cdp, results, home, created) {
@@ -652,6 +1106,7 @@ async function run(results, {packaged, home, tempRoot}) {
     results.check("the page gets animation frames", await first.cdp.evaluate(`new Promise(r => { requestAnimationFrame(() => r(true)); setTimeout(() => r(false), 2000); })`));
     created = await checkNewSession(first.cdp, results, home);
     await checkTerminalFind(first.cdp, results);
+    await checkLearn(first.cdp, results, home, created);
     await checkReload(first.cdp, results, home, created);
 
     if (packaged) {
@@ -671,6 +1126,7 @@ async function run(results, {packaged, home, tempRoot}) {
   } finally {
     await stopApp(first);
   }
+  await checkNothingLeft(results, first, tempRoot, "first start");
 
   console.log("--- Second start: the layout saved by the isolated renderer reloads");
   const second = await startApp({...launchSpec, env});
@@ -693,6 +1149,7 @@ async function run(results, {packaged, home, tempRoot}) {
   } finally {
     await stopApp(second);
   }
+  await checkNothingLeft(results, second, tempRoot, "second start");
 }
 
 async function main() {

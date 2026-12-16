@@ -65,3 +65,10 @@ export function statusLineScriptPath(home: string = os.homedir()): string {
 export function statusLineNextPath(sessionUuid: string, home: string = os.homedir()): string {
   return path.join(appHome(home), "statusline-next", sessionUuid);
 }
+
+/**
+ * Learn notes (topic folders of Markdown concepts, reading list): <home>/.agentyard/learn
+ */
+export function learnDir(home: string = os.homedir()): string {
+  return path.join(appHome(home), "learn");
+}

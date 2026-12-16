@@ -15,7 +15,7 @@ import {buildClaudeCommand, buildHookSettings, buildPtyEnv, buildStatusLineComma
 import {buildGeminiCommand, ensureGeminiStatusExtension, isGeminiVoiceModeEnabled, readGeminiPromptsAndModel} from "./gemini-launch";
 import {adoptAgyConversation, AGY_STATUS_ENV, AgyPluginResult, agyPromptsOf, agySessionName, buildAgyCommand, createAgyWaitingDetector, ensureAgySnapBridge, ensureAgyStatusPlugin, filterAgyEvents, resolveAgyBinary, stripAnsi} from "./antigravity-launch";
 import {AGY_FALLBACK_MODELS, AgyModelFamily, groupAgyModels} from "./antigravity-screen";
-import {appHome, centralSessionsDir, claudeProjectFolder, hookSettingsPath, limitsDir, statusFilePath, statusLineNextPath, statusLineScriptPath} from "./claude-paths";
+import {appHome, centralSessionsDir, claudeProjectFolder, hookSettingsPath, learnDir, limitsDir, statusFilePath, statusLineNextPath, statusLineScriptPath} from "./claude-paths";
 import {parseClaudeLimits, ToolLimits} from "./usage-limits";
 import {legacyUserDataDir, runDataMigration} from "./data-migration";
 import {buildEditorLaunch, DEFAULT_EDITOR_ID, editorEnv} from "./editor-launch";
@@ -27,12 +27,14 @@ import {scanRoot} from "./file-scan";
 import {FileView, readViewableFile} from "./file-view";
 import {addRecent, parseStoredRecent, priorityDirs, removeRecent} from "./recent-files";
 import {assignProjects, canAddDir, computeDirOccupancy, ensureStandaloneProject, filterRepoCandidates, findProjectForDir, isStandaloneProject, normalizeDirs, Occupancy, STANDALONE_PROJECT_NAME, standaloneScratchDir} from "./project-model";
-import {scanClaudeProcesses} from "./process-scan";
+import {LEARN_ASSISTANT_ENV, scanClaudeProcesses} from "./process-scan";
 import {PromptHistory, readUserPrompts} from "./prompt-history";
 import {listAntigravitySlashCommands, listGeminiSlashCommands, listSlashCommands, readSessionModel, SessionModel, SlashCommand} from "./prompt-toolbar";
 import {buildForkTranscript} from "./fork-transcript";
 import {assertNoteContent, assertNoteId, createNote, deleteNote, parseStoredNotes, sortNotes, updateNote} from "./notes-model";
 import {deleteCentralSkill, listCentralSkills, saveCentralSkill, toggleProjectSkillLink} from "./skills-store";
+import {createConcept, deleteConcept, ensureLearnDir, INSTRUCTIONS_FILE, learnSignature, listLearn, readLearnFile, saveLearnFile} from "./learn-store";
+import {ASSISTANT_INSTRUCTIONS, assistantShellArgs, buildAssistantCommand, buildContextMessage, LearnContext, localDateStamp, ptySize, resolveLearnContext, toSingleLine} from "./learn-assistant";
 import {isTerminalReportOnly, nextStatus, parseHookEvents, statusOnAppQuit, statusOnUserInput, statusOnView} from "./session-status";
 import {BRACKETED_PASTE_MODE_ENABLE, isTerminalReady} from "./terminal-utils";
 import {hasMcpListResult, mcpAddJsonCommand, mcpGetCommand, mcpRemoveCommand, parseMcpListOutput} from "./mcp-utils";
@@ -2184,6 +2186,206 @@ trustedIpc.handle("toggle-project-skill", (_event, projectDir: unknown, name: un
   return toggleProjectSkillLink(appHome(), projectDir, name, !!enable);
 });
 
+// Learn (Ctrl+Shift+L): the file store in ~/.agentyard/learn/, a watcher while the modal is open and
+// one long-lived assistant (Claude Code in that folder). Decisions live in learn-store.ts / learn-assistant.ts.
+let learnWatcher: fs.FSWatcher | null = null;
+let learnPollTimer: NodeJS.Timeout | null = null;
+let learnDebounceTimer: NodeJS.Timeout | null = null;
+let learnLastSignature = "";
+const LEARN_POLL_INTERVAL_MS = 5000;
+const LEARN_DEBOUNCE_MS = 150;
+
+let learnAssistantPty: pty.IPty | null = null;
+let learnAssistantContext: {sessionId: string | null; name: string | null} = {sessionId: null, name: null};
+
+type LearnAssistantResult =
+  | {ok: true; running: "started" | "already"; contextSessionId: string | null; contextName: string | null}
+  | {ok: false; error: string};
+
+function readyLearnDir(): string {
+  const dir = learnDir();
+  ensureLearnDir(dir, ASSISTANT_INSTRUCTIONS);
+  return dir;
+}
+
+function currentLearnContext(sessionId: unknown): LearnContext {
+  return resolveLearnContext(sessionId, getPersistedSessions(), getProjects(), sessionTranscriptFile);
+}
+
+function sendLearnChanged(): void {
+  try {
+    learnLastSignature = learnSignature(learnDir());
+  } catch (error) {
+    console.error(`Reading the Learn folder ${learnDir()} failed:`, error);
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("learn-changed");
+}
+
+function pollLearn(): void {
+  try {
+    if (learnSignature(learnDir()) !== learnLastSignature) sendLearnChanged();
+  } catch (error) {
+    console.error(`Polling the Learn folder ${learnDir()} failed:`, error);
+  }
+}
+
+function startLearnWatch(): void {
+  if (learnPollTimer) return;
+  const dir = readyLearnDir();
+  learnLastSignature = learnSignature(dir);
+  try {
+    const watcher = fs.watch(dir, {recursive: true}, (_eventType, filename) => {
+      // Dotfiles are the store's temp files; the rename that follows reports the real name
+      if (filename && path.basename(filename.toString()).startsWith(".")) return;
+      if (learnDebounceTimer) clearTimeout(learnDebounceTimer);
+      learnDebounceTimer = setTimeout(() => {
+        learnDebounceTimer = null;
+        sendLearnChanged();
+      }, LEARN_DEBOUNCE_MS);
+    });
+    learnWatcher = watcher;
+    watcher.on("error", error => {
+      console.error(`Learn watcher error for ${dir}; polling only:`, error);
+      watcher.close();
+      if (learnWatcher === watcher) learnWatcher = null;
+    });
+  } catch (error) {
+    console.error(`Watching ${dir} failed; polling only:`, error);
+  }
+  // fs.watch can miss events (renames, some filesystems)
+  learnPollTimer = setInterval(pollLearn, LEARN_POLL_INTERVAL_MS);
+}
+
+function stopLearnWatch(): void {
+  learnWatcher?.close();
+  learnWatcher = null;
+  if (learnPollTimer) clearInterval(learnPollTimer);
+  learnPollTimer = null;
+  if (learnDebounceTimer) clearTimeout(learnDebounceTimer);
+  learnDebounceTimer = null;
+}
+
+function stopLearnAssistant(): void {
+  const ptyProcess = learnAssistantPty;
+  if (!ptyProcess) return;
+  learnAssistantPty = null;
+  try {
+    ptyProcess.kill();
+  } catch (error) {
+    console.error("Error killing the Learn assistant:", error);
+  }
+}
+
+// Synchronous from check to spawn, so a second start cannot slip in while one is under way
+function startLearnAssistant(cols: unknown, rows: unknown, sessionId: unknown): LearnAssistantResult {
+  if (learnAssistantPty) {
+    return {ok: true, running: "already", contextSessionId: learnAssistantContext.sessionId, contextName: learnAssistantContext.name};
+  }
+  let dir = learnDir();
+  try {
+    dir = readyLearnDir();
+    const ctx = currentLearnContext(sessionId);
+    const command = buildAssistantCommand({instructionsPath: path.join(dir, INSTRUCTIONS_FILE), contextMessage: buildContextMessage(ctx)});
+    // The assistant is no session's agent: it must not report status as one. Its own marker keeps
+    // the external agent scan from counting it as a Claude someone started outside the app.
+    const env = getPtyEnv("");
+    delete env.AGENTYARD_SESSION_ID;
+    env[LEARN_ASSISTANT_ENV] = "1";
+    const shell = os.platform() === "darwin" ? "zsh" : "bash";
+    const size = ptySize(cols, rows);
+    const ptyProcess = pty.spawn(shell, assistantShellArgs(command), {name: "xterm-256color", ...size, cwd: dir, env});
+    learnAssistantPty = ptyProcess;
+    learnAssistantContext = {sessionId: ctx.sessionId, name: ctx.sessionName || null};
+    ptyProcess.onData(data => {
+      // Teardown output of a replaced assistant must not reach (and reset) the new one's terminal
+      if (learnAssistantPty !== ptyProcess) return;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("learn-assistant-output", data);
+    });
+    ptyProcess.onExit(() => {
+      // A late exit of an assistant already replaced must not clear the new one
+      if (learnAssistantPty !== ptyProcess) return;
+      learnAssistantPty = null;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("learn-assistant-exit");
+    });
+    return {ok: true, running: "started", contextSessionId: learnAssistantContext.sessionId, contextName: learnAssistantContext.name};
+  } catch (error) {
+    return {ok: false, error: `Starting the Learn assistant in ${dir} failed: ${error instanceof Error ? error.message : String(error)}`};
+  }
+}
+
+trustedIpc.handle("learn-list", () => ({topics: listLearn(readyLearnDir())}));
+
+trustedIpc.handle("learn-read", (_event, rel: unknown) => readLearnFile(readyLearnDir(), rel));
+
+trustedIpc.handle("learn-save", (_event, rel: unknown, content: unknown, expectedMtimeMs?: unknown) => {
+  if (expectedMtimeMs !== undefined && expectedMtimeMs !== null && (typeof expectedMtimeMs !== "number" || !Number.isFinite(expectedMtimeMs))) {
+    throw new Error("learn-save: expectedMtimeMs must be a number or null");
+  }
+  return saveLearnFile(readyLearnDir(), rel, content, expectedMtimeMs ?? null);
+});
+
+trustedIpc.handle("learn-create", (_event, topic: unknown, title: unknown, sessionId: unknown) => {
+  const dir = readyLearnDir();
+  const ctx = currentLearnContext(sessionId);
+  const source = ctx.sessionId === null ? undefined : {session: ctx.sessionName, project: ctx.project};
+  return createConcept(dir, topic, title, localDateStamp(new Date()), source);
+});
+
+trustedIpc.handle("learn-delete", (_event, rel: unknown) => {
+  deleteConcept(readyLearnDir(), rel);
+});
+
+trustedIpc.handle("learn-assistant-start", (_event, cols: unknown, rows: unknown, sessionId: unknown): LearnAssistantResult =>
+  startLearnAssistant(cols, rows, sessionId));
+
+trustedIpc.handle("learn-assistant-restart", (_event, cols: unknown, rows: unknown, sessionId: unknown): LearnAssistantResult => {
+  stopLearnAssistant();
+  return startLearnAssistant(cols, rows, sessionId);
+});
+
+// Main only resolves the context; the renderer pastes the message into the assistant terminal and
+// leaves the Enter to the user, so a permission prompt or a half-typed question is never answered.
+trustedIpc.handle("learn-assistant-context", (_event, sessionId: unknown): {contextSessionId: string | null; contextName: string | null; message: string} => {
+  if (!learnAssistantPty) throw new Error("The Learn assistant is not running");
+  readyLearnDir();
+  const ctx = currentLearnContext(sessionId);
+  const message = toSingleLine(buildContextMessage(ctx));
+  learnAssistantContext = {sessionId: ctx.sessionId, name: ctx.sessionName || null};
+  return {contextSessionId: learnAssistantContext.sessionId, contextName: learnAssistantContext.name, message};
+});
+
+trustedIpc.on("learn-assistant-input", (_event, data: unknown) => {
+  // No assistant stays silent (keystroke rate); non-string data is logged
+  if (!learnAssistantPty) return;
+  if (typeof data !== "string") {
+    console.error("Ignoring learn-assistant-input: data is not a string");
+    return;
+  }
+  learnAssistantPty.write(data);
+});
+
+trustedIpc.on("learn-assistant-resize", (_event, cols: unknown, rows: unknown) => {
+  if (!learnAssistantPty) return;
+  const size = ptySize(cols, rows);
+  try {
+    learnAssistantPty.resize(size.cols, size.rows);
+  } catch (error) {
+    console.error("Error resizing the Learn assistant:", error);
+  }
+});
+
+trustedIpc.on("learn-watch", (_event, on: unknown) => {
+  if (on !== true) {
+    stopLearnWatch();
+    return;
+  }
+  try {
+    startLearnWatch();
+  } catch (error) {
+    console.error(`Starting the Learn watcher on ${learnDir()} failed:`, error);
+  }
+});
+
 // Get app version
 trustedIpc.handle("get-app-version", () => {
   return app.getVersion();
@@ -2570,6 +2772,8 @@ const createWindow = () => {
     });
     activePtyProcesses.clear();
     for (const sessionId of [...sideShellPtys.keys()]) stopSideShell(sessionId);
+    stopLearnAssistant();
+    stopLearnWatch();
 
     // Kill all MCP poller processes
     mcpPollerPtyProcesses.forEach((ptyProcess, sessionId) => {

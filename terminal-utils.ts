@@ -3,6 +3,11 @@
 // Bracketed paste mode enable - indicates terminal is ready for input
 export const BRACKETED_PASTE_MODE_ENABLE = "\x1b[?2004h";
 
+// RIS (ESC c), written through the terminal: a full reset in order with the output already queued.
+// Terminal.reset() leaves xterm's escape-sequence parser as it was, so output cut off mid-sequence
+// (a killed process, a lone ESC) would swallow the next process's first bytes (checked in Electron).
+export const TERMINAL_FULL_RESET = "\x1bc";
+
 // Pattern that indicates Claude interactive session is done and waiting for input
 // Looks for: >\r\n (empty prompt with no space, no suggestion text)
 const CLAUDE_READY_PROMPT_PATTERN = />\r\n/;

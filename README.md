@@ -46,6 +46,7 @@ Agentyard is a desktop app (Electron + TypeScript) for running and organizing ma
 ### Interface
 
 - **Notes**: `Ctrl+Shift+N` opens free-form notes, listed most recent first and saved automatically.
+- **Learn**: `Ctrl+Shift+L` opens the learning space: concept notes under `~/.agentyard/learn/` grouped by topic, a Markdown preview, a reading list, and an assistant that knows the notes and the session you came from.
 - **Quick Open**: `Ctrl+P` searches the files of the active session's project (all its directories) and shows the chosen file read-only; recently opened files come first, and dependency folders such as `node_modules` and `vendor` are skipped.
 - **New session shortcut**: `Ctrl+N` opens the New Session dialog for the active session's project.
 - **Per-group search** in the sidebar.

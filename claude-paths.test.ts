@@ -6,6 +6,7 @@ import {
   centralSessionsDir,
   statusFilePath,
   hookSettingsPath,
+  learnDir,
 } from "./claude-paths";
 
 describe("encodeProjectDir", () => {
@@ -39,5 +40,9 @@ describe("claude path helpers", () => {
 
   it("hookSettingsPath points to <home>/.agentyard/hooks/<uuid>.json", () => {
     expect(hookSettingsPath("u1", "/h")).toBe("/h/.agentyard/hooks/u1.json");
+  });
+
+  it("learnDir points to <home>/.agentyard/learn", () => {
+    expect(learnDir("/h")).toBe("/h/.agentyard/learn");
   });
 });

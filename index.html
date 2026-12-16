@@ -165,6 +165,71 @@
       </div>
     </div>
 
+    <!-- Learn Modal: concept notes plus an assistant, toggled with Ctrl+Shift+L -->
+    <div id="learn-modal" class="modal-overlay hidden">
+      <div class="modal session-modal learn-modal">
+        <div class="session-modal-header">
+          <h2 class="modal-title">Learn</h2>
+          <div class="learn-tabs">
+            <button id="learn-tab-concepts" class="learn-tab active">Concepts</button>
+            <button id="learn-tab-reading" class="learn-tab">Reading</button>
+          </div>
+          <button id="learn-close" class="session-modal-close" title="Close (Esc)" aria-label="Close">×</button>
+        </div>
+        <div class="learn-body">
+          <div class="learn-sidebar">
+            <button id="learn-new" class="notes-new-btn">+ New concept</button>
+            <div id="learn-new-form" class="learn-new-form hidden">
+              <input id="learn-new-topic" class="form-input text-xs py-1 px-2 w-full" type="text" list="learn-topics" spellcheck="false" autocomplete="off" placeholder="Topic">
+              <datalist id="learn-topics"></datalist>
+              <input id="learn-new-title" class="form-input text-xs py-1 px-2 w-full" type="text" spellcheck="false" autocomplete="off" placeholder="Concept title">
+              <div class="learn-new-actions">
+                <button id="learn-new-create" class="btn-primary learn-small-btn">Create</button>
+                <button id="learn-new-cancel" class="learn-small-btn">Cancel</button>
+              </div>
+            </div>
+            <div id="learn-list" class="notes-list"></div>
+          </div>
+          <div class="learn-main">
+            <div id="learn-empty" class="notes-empty hidden">No concepts yet. Add one with + or ask the assistant.</div>
+            <div id="learn-toolbar" class="notes-editor-toolbar hidden">
+              <div class="learn-toolbar-left">
+                <select id="learn-status" class="learn-select" title="Status"></select>
+                <span id="learn-meta" class="notes-updated"></span>
+              </div>
+              <div class="learn-toolbar-right">
+                <button id="learn-mode-preview" class="learn-tab active">Preview</button>
+                <button id="learn-mode-edit" class="learn-tab">Edit</button>
+                <button id="learn-delete" class="btn-danger notes-delete-btn">Delete</button>
+              </div>
+            </div>
+            <div id="learn-conflict" class="skills-audit-banner learn-conflict hidden">
+              <span>This file changed on disk while you were editing.</span>
+              <button id="learn-conflict-reload" class="learn-small-btn">Reload</button>
+              <button id="learn-conflict-keep" class="learn-small-btn">Keep mine</button>
+            </div>
+            <div id="learn-preview" class="learn-preview hidden" tabindex="-1"></div>
+            <textarea id="learn-textarea" class="notes-textarea hidden" spellcheck="false" placeholder="Write your notes..."></textarea>
+          </div>
+          <div id="learn-assistant" class="learn-assistant">
+            <div class="learn-assistant-header">
+              <span id="learn-assistant-context" class="learn-assistant-context">Context: none</span>
+              <button id="learn-assistant-switch" class="learn-small-btn hidden">Switch to this session</button>
+              <button id="learn-assistant-new" class="learn-small-btn">New conversation</button>
+            </div>
+            <div class="learn-assistant-body">
+              <div id="learn-assistant-host" class="learn-assistant-host"></div>
+              <div id="learn-assistant-error" class="learn-assistant-error hidden"></div>
+            </div>
+            <div id="learn-assistant-exited" class="learn-assistant-exited hidden">
+              <span>Assistant exited —</span>
+              <button id="learn-assistant-exited-new" class="learn-small-btn">New conversation</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Quick Open (Ctrl+P): find a file of the active project and read it -->
     <div id="quick-open-modal" class="modal-overlay hidden">
       <div class="modal session-modal quick-open-modal">

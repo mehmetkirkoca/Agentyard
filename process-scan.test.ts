@@ -79,6 +79,12 @@ describe("scanClaudeProcesses", () => {
     expect(scanClaudeProcesses(root).map(p => p.pid)).toEqual([110]);
   });
 
+  it("excludes the Learn assistant, marked with AGENTYARD_LEARN_ASSISTANT=1", () => {
+    addPid("111", ["claude", "--safe-mode"], ["PATH=/usr/bin", "AGENTYARD_LEARN_ASSISTANT=1"]);
+    addPid("112", ["claude"], ["AGENTYARD_LEARN_ASSISTANT=0"]);
+    expect(scanClaudeProcesses(root).map(p => p.pid)).toEqual([112]);
+  });
+
   it("ignores non-claude and unreadable pids", () => {
     addPid("104", ["bash"]);
     fs.mkdirSync(path.join(root, "105")); // no files at all

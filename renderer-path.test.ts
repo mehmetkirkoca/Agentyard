@@ -40,10 +40,18 @@ describe("renderer import graph", () => {
   const NODE_IMPORT = /(?:from\s+|require\()\s*["'](fs|os|path|child_process|electron|node:[a-z_/]+)["']/;
   const LOCAL_IMPORT = /(?:from\s+|require\()\s*["'](\.\/[^"']+)["']/g;
 
+  // `import type` statements are erased by tsc and esbuild, so they bring no code into the bundle
+  const TYPE_ONLY_IMPORT = /^\s*import\s+type\b[^;]*;/gm;
+
   function localImports(file: string): string[] {
-    const source = fs.readFileSync(path.join(__dirname, file), "utf8");
+    const source = fs.readFileSync(path.join(__dirname, file), "utf8").replace(TYPE_ONLY_IMPORT, "");
     return [...source.matchAll(LOCAL_IMPORT)].map(m => `${m[1].replace(/^\.\//, "")}.ts`);
   }
+
+  it("does not follow type-only imports", () => {
+    expect(fs.readFileSync(path.join(__dirname, "renderer.ts"), "utf8")).toMatch(/^import type \{[^}]*\} from "\.\/learn-store";$/m);
+    expect(modules).not.toContain("learn-store.ts");
+  });
 
   function reachable(entry: string): string[] {
     const seen = new Set<string>();

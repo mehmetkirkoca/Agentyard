@@ -5,13 +5,17 @@ import {buildPathPaste} from "./attach-paste";
 import {pasteFromClipboard, sanitizePaste} from "./clipboard-paste";
 import {escapeHtml} from "./html-utils";
 import {Note, noteTitle} from "./notes-model";
+import {LEARN_STATUSES, LearnStatus, parseConcept, setConceptStatus, STATUS_LABEL, STATUS_MARK, toggleCheckbox} from "./learn-model";
+// Types only: erased by esbuild, so none of learn-store's fs code reaches the renderer bundle
+import type {LearnSaveResult, LearnTopic} from "./learn-store";
+import {learnPreviewMode, renderLearnMarkdown} from "./learn-preview";
 import {fileKey, mergeFiles, rankFiles} from "./fuzzy-match";
 import {mcpServerDetailsHtml} from "./mcp-utils";
 import {findImageTags, PastedImage} from "./transcript-images";
 import {FileView, PersistedSession, Project, QuickOpenFile, SessionConfig, SessionRuntime, SessionStatus, SessionType} from "./types";
 import {isStandaloneProject, STANDALONE_PROJECT_ID, STANDALONE_PROJECT_NAME} from "./project-constants";
 import {buildSidebar, buildStandaloneGroup, SidebarGroup, filterSidebarGroup, formatAge, moveProjectInOrder} from "./sidebar-model";
-import {isClaudeSessionReady, isCopyKey, resyncViewport} from "./terminal-utils";
+import {isClaudeSessionReady, isCopyKey, resyncViewport, TERMINAL_FULL_RESET} from "./terminal-utils";
 import {findCountLabel, isFindKey} from "./terminal-find";
 import {needsWaitingNotice, parseWaitingNoticeMode, WaitingNoticeMode, waitingNoticeTargets} from "./session-status";
 import {formatAgo, formatResetIn, LimitWindow, STALE_AFTER_MS, ToolLimits, windowView} from "./usage-limits";
@@ -1289,11 +1293,26 @@ window.addEventListener("keydown", (e) => {
     e.stopPropagation();
     // Quick Open's overlay comes later in the DOM, so notes would open under it
     if (document.getElementById("quick-open-modal")?.classList.contains("hidden") === false) return;
+    if (isLearnOpen()) return;
     void (isNotesOpen() ? closeNotes() : openNotes());
   } else if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyS") {
     e.preventDefault();
     e.stopPropagation();
+    if (isLearnOpen()) return;
     void (isSkillsOpen() ? closeSkillsModal() : openSkillsModal());
+  } else if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyL") {
+    e.preventDefault();
+    e.stopPropagation();
+    // Learn would open under (or over) any other dialog, and a second press while opening is ignored
+    if (isOtherModalOpen("learn-modal") || learnOpening) return;
+    void (isLearnOpen() ? closeLearn() : openLearn());
+  } else if (e.key === "Escape" && isLearnOpen()) {
+    // Esc belongs to the assistant terminal while it has focus
+    if (document.activeElement?.closest("#learn-assistant-host")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!document.getElementById("learn-new-form")?.classList.contains("hidden")) hideLearnNewForm();
+    else void closeLearn();
   } else if (e.key === "Escape" && isNotesOpen()) {
     e.preventDefault();
     e.stopPropagation();
@@ -1304,6 +1323,784 @@ window.addEventListener("keydown", (e) => {
     closeSkillsModal();
   }
 }, true);
+
+// Learn modal (Ctrl+Shift+L): concept notes kept as files by main (~/.agentyard/learn), plus an
+// assistant column: a terminal bound to the one Claude Code assistant main runs in that folder (see
+// "Learn assistant panel" below). `learnContent` is the last content known to be on disk and
+// `learnDiskMtime` its mtime; the textarea holds the local text, so "pending local change" means
+// textarea.value !== learnContent. While `learnConflict` is set (the file changed on disk under a
+// pending local change) nothing is saved or switched until the user picks Reload or Keep mine.
+const LEARN_SELECTED_KEY = "learnSelectedRel";
+const LEARN_READING_REL = "reading-list.md";
+const LEARN_SAVE_DELAY_MS = 400;
+const LEARN_CONFLICT_MESSAGE = "Resolve the file conflict first: Reload or Keep mine";
+
+type LearnTab = "concepts" | "reading";
+type LearnMode = "preview" | "edit";
+
+let learnTopics: LearnTopic[] = [];
+let learnTab: LearnTab = "concepts";
+let learnMode: LearnMode = "preview";
+let learnSelectedRel: string | null = null;
+let learnContent = "";
+let learnDiskMtime = 0; // 0: the file does not exist on disk yet
+let learnConflict = false;
+let learnSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let learnSaveInFlight: Promise<boolean> | null = null;
+let learnOpening = false;
+let learnReturnFocus: HTMLElement | null = null;
+
+const learnModal = () => document.getElementById("learn-modal");
+const learnTextarea = () => document.getElementById("learn-textarea") as HTMLTextAreaElement | null;
+function isLearnOpen(): boolean {
+  return learnModal()?.classList.contains("hidden") === false;
+}
+
+function learnError(channel: string, error: unknown) {
+  showToast(`${channel} failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+}
+
+// True (with a toast) while the conflict bar is up: callers must then change nothing.
+function learnConflictBlocks(): boolean {
+  if (!learnConflict) return false;
+  showToast(LEARN_CONFLICT_MESSAGE, "warning");
+  renderLearnEditorArea(); // puts a refused status change back
+  return true;
+}
+
+// The file changed on disk under a pending local change: stop autosave until the user decides.
+function raiseLearnConflict() {
+  learnConflict = true;
+  if (learnSaveTimer !== null) {
+    clearTimeout(learnSaveTimer);
+    learnSaveTimer = null;
+  }
+  renderLearnEditorArea();
+}
+
+function rememberLearnSelected(rel: string | null) {
+  learnSelectedRel = rel;
+  if (rel === LEARN_READING_REL) return;
+  try {
+    if (rel) localStorage.setItem(LEARN_SELECTED_KEY, rel);
+    else localStorage.removeItem(LEARN_SELECTED_KEY);
+  } catch (error) {
+    console.error("Error saving selected Learn concept:", error);
+  }
+}
+
+function learnConceptExists(rel: string | null): boolean {
+  return rel !== null && learnTopics.some(t => t.concepts.some(c => c.rel === rel));
+}
+
+async function refreshLearnList(): Promise<void> {
+  try {
+    const result = await window.agentyard.invoke("learn-list") as {topics: LearnTopic[]};
+    learnTopics = result.topics;
+  } catch (error) {
+    learnError("learn-list", error);
+    return;
+  }
+  renderLearnList();
+}
+
+function renderLearnList() {
+  const list = document.getElementById("learn-list");
+  if (!list) return;
+  const topicOptions = document.getElementById("learn-topics");
+  topicOptions?.replaceChildren(...learnTopics.map(t => {
+    const option = document.createElement("option");
+    option.value = t.name;
+    return option;
+  }));
+  const rows: HTMLElement[] = [];
+  for (const topic of learnTopics) {
+    const heading = document.createElement("div");
+    heading.className = "learn-topic";
+    heading.textContent = topic.name;
+    rows.push(heading);
+    for (const concept of topic.concepts) {
+      const item = document.createElement("button");
+      item.className = "notes-item" + (learnTab === "concepts" && concept.rel === learnSelectedRel ? " active" : "");
+      const title = document.createElement("div");
+      title.className = "notes-item-title";
+      title.textContent = `${STATUS_MARK[concept.status]} ${concept.title}`;
+      item.append(title);
+      item.addEventListener("click", () => { void selectLearnConcept(concept.rel); });
+      rows.push(item);
+    }
+  }
+  const hadFocus = list.contains(document.activeElement);
+  list.replaceChildren(...rows);
+  if (hadFocus) (list.querySelector(".notes-item.active") as HTMLElement | null)?.focus();
+}
+
+// Keeps keystrokes inside the modal: the open file's editor or preview, else the list.
+function focusLearnPrimary() {
+  if (!isLearnOpen() || document.activeElement?.closest("#learn-new-form, #learn-assistant")) return;
+  const target = learnSelectedRel === null
+    ? document.getElementById("learn-new")
+    : document.getElementById(learnMode === "edit" ? "learn-textarea" : "learn-preview");
+  target?.focus();
+}
+
+function renderLearnEditorArea() {
+  const hasFile = learnSelectedRel !== null;
+  const isReading = learnSelectedRel === LEARN_READING_REL;
+  const textarea = learnTextarea();
+  const preview = document.getElementById("learn-preview");
+  const edit = learnMode === "edit";
+  const empty = document.getElementById("learn-empty");
+  if (empty) {
+    empty.textContent = learnTopics.some(t => t.concepts.length > 0)
+      ? "Select a concept"
+      : "No concepts yet. Add one with + or ask the assistant.";
+    empty.classList.toggle("hidden", hasFile);
+  }
+  document.getElementById("learn-toolbar")?.classList.toggle("hidden", !hasFile);
+  document.getElementById("learn-status")?.classList.toggle("hidden", isReading);
+  document.getElementById("learn-delete")?.classList.toggle("hidden", isReading);
+  document.getElementById("learn-conflict")?.classList.toggle("hidden", !learnConflict);
+  textarea?.classList.toggle("hidden", !hasFile || !edit);
+  preview?.classList.toggle("hidden", !hasFile || edit);
+  document.getElementById("learn-mode-preview")?.classList.toggle("active", !edit);
+  document.getElementById("learn-mode-edit")?.classList.toggle("active", edit);
+  document.getElementById("learn-tab-concepts")?.classList.toggle("active", learnTab === "concepts");
+  document.getElementById("learn-tab-reading")?.classList.toggle("active", learnTab === "reading");
+  if (!hasFile || !textarea) return;
+  const parsed = parseConcept(textarea.value);
+  const status = document.getElementById("learn-status") as HTMLSelectElement | null;
+  if (status) status.value = parsed.meta.status;
+  const meta = document.getElementById("learn-meta");
+  if (meta) {
+    meta.textContent = isReading ? "" : [
+      parsed.meta.created && `Created ${parsed.meta.created}`,
+      parsed.meta.session && `Session: ${parsed.meta.session}`,
+      parsed.meta.project && `Project: ${parsed.meta.project}`,
+      parsed.meta.related.length > 0 && `Related: ${parsed.meta.related.join(", ")}`,
+    ].filter(Boolean).join(" · ");
+  }
+  if (preview && !edit) {
+    renderLearnPreview(preview, learnSelectedRel, parsed.body);
+  }
+}
+
+// The last body drawn into the preview: an unchanged body of the same file is not redrawn, so a
+// refresh that changed nothing keeps selection, scroll and focus.
+let learnPreviewRel: string | null = null;
+let learnPreviewBody: string | null = null;
+
+function renderLearnPreview(preview: HTMLElement, rel: string | null, body: string) {
+  if (rel === learnPreviewRel && body === learnPreviewBody) return;
+  learnPreviewRel = rel;
+  learnPreviewBody = body;
+  const scrollTop = preview.scrollTop;
+  if (learnPreviewMode(body) === "plain") {
+    const notice = document.createElement("div");
+    notice.className = "notes-updated";
+    notice.textContent = "Note is too large to preview, shown as plain text";
+    const text = document.createElement("pre");
+    text.textContent = body;
+    preview.replaceChildren(notice, text);
+  } else {
+    preview.innerHTML = renderLearnMarkdown(body);
+  }
+  preview.scrollTop = scrollTop;
+}
+
+// One listener for the rendered note: links go through the confirmed external-link flow, task
+// checkboxes write the toggled line to the file. The checkbox is never left toggled by the click
+// itself: the preview is redrawn from the text on disk, so a refused or failed save shows no tick.
+// A save conflict with no other local edit shows what is on disk now (the toggle is dropped);
+// any other failure restores the pre-click text. A click while a toggle saves is ignored.
+let learnToggleBusy = false;
+
+async function toggleLearnTask(index: number) {
+  const textarea = learnTextarea();
+  if (!textarea || learnToggleBusy || learnConflictBlocks()) return;
+  const before = textarea.value;
+  const next = toggleCheckbox(before, index);
+  if (next === before) {
+    renderLearnEditorArea();
+    return;
+  }
+  learnToggleBusy = true;
+  try {
+    const clean = before === learnContent;
+    const saved = await saveLearnContent(next);
+    if (!saved && learnConflict && clean) {
+      await reloadLearnFromDisk();
+    } else {
+      if (!saved && textarea.value === next) textarea.value = before; // saveLearnContent had put the toggle in the textarea
+      renderLearnEditorArea();
+    }
+  } finally {
+    learnToggleBusy = false;
+  }
+  // The redraw replaced the checkbox the user clicked: keep keyboard focus on its successor
+  const preview = document.getElementById("learn-preview");
+  const again = preview?.querySelector(`input[data-task-index="${index}"]`) as HTMLElement | null;
+  if (isLearnOpen() && learnMode === "preview") (again ?? preview)?.focus();
+}
+
+document.getElementById("learn-preview")?.addEventListener("click", (e) => {
+  const target = e.target instanceof Element ? e.target : null;
+  const box = target?.closest("input[data-task-index]");
+  if (box) {
+    e.preventDefault();
+    void toggleLearnTask(Number(box.getAttribute("data-task-index")));
+    return;
+  }
+  const link = target?.closest("a[href]");
+  if (!link) return;
+  e.preventDefault();
+  const href = link.getAttribute("href") ?? "";
+  let protocol = "";
+  try {
+    protocol = new URL(href).protocol;
+  } catch {
+    return; // relative or malformed: nothing to open
+  }
+  if (protocol === "http:" || protocol === "https:") terminalLinkHandler.activate(e, href);
+});
+
+// Reads a file from disk; null when it no longer exists. A missing reading list is just empty.
+async function readLearnDisk(rel: string): Promise<{content: string; mtimeMs: number} | null> {
+  try {
+    return await window.agentyard.invoke("learn-read", rel) as {content: string; mtimeMs: number};
+  } catch (error) {
+    if (String(error instanceof Error ? error.message : error).includes("ENOENT")) {
+      return rel === LEARN_READING_REL ? {content: "", mtimeMs: 0} : null;
+    }
+    throw error;
+  }
+}
+
+// Loads the selected file into the textarea; clears the selection when it cannot be read.
+async function loadLearnFile(): Promise<void> {
+  const rel = learnSelectedRel;
+  const textarea = learnTextarea();
+  if (!rel || !textarea) {
+    learnContent = "";
+    learnDiskMtime = 0;
+    if (textarea) textarea.value = "";
+    renderLearnEditorArea();
+    return;
+  }
+  let disk: {content: string; mtimeMs: number} | null = null;
+  try {
+    disk = await readLearnDisk(rel);
+  } catch (error) {
+    learnError("learn-read", error);
+  }
+  if (learnSelectedRel !== rel) return; // another selection won the race
+  if (!disk) {
+    rememberLearnSelected(null);
+    learnContent = "";
+    learnDiskMtime = 0;
+    textarea.value = "";
+  } else {
+    learnContent = disk.content;
+    learnDiskMtime = disk.mtimeMs;
+    textarea.value = disk.content;
+  }
+  renderLearnList();
+  renderLearnEditorArea();
+  focusLearnPrimary();
+}
+
+// The remembered concept when it still exists, else the first one, else nothing.
+function chooseInitialLearnRel(): string | null {
+  let remembered: string | null = null;
+  try {
+    remembered = localStorage.getItem(LEARN_SELECTED_KEY);
+  } catch (error) {
+    console.error("Error restoring selected Learn concept:", error);
+  }
+  if (learnConceptExists(remembered)) return remembered;
+  return learnTopics.find(t => t.concepts.length > 0)?.concepts[0].rel ?? null;
+}
+
+// Writes `next` to the selected file, compare-and-swap against the mtime we last saw. Saves are
+// chained so they reach disk in order. Resolves true only when the text is on disk; a foreign
+// change on disk raises the conflict bar and writes nothing.
+function saveLearnContent(next: string): Promise<boolean> {
+  const rel = learnSelectedRel;
+  if (!rel) return Promise.resolve(false);
+  const textarea = learnTextarea();
+  if (textarea && textarea.value !== next) textarea.value = next;
+  if (learnSaveTimer !== null) {
+    clearTimeout(learnSaveTimer);
+    learnSaveTimer = null;
+  }
+  const run = async (): Promise<boolean> => {
+    let saved: LearnSaveResult;
+    try {
+      saved = await window.agentyard.invoke("learn-save", rel, next, learnDiskMtime || null) as LearnSaveResult;
+    } catch (error) {
+      learnError("learn-save", error);
+      return false;
+    }
+    if (learnSelectedRel !== rel) return saved.ok;
+    if (!saved.ok) {
+      raiseLearnConflict();
+      return false;
+    }
+    learnContent = next;
+    learnDiskMtime = saved.mtimeMs;
+    renderLearnEditorArea();
+    await refreshLearnList();
+    return true;
+  };
+  const chained = (learnSaveInFlight ?? Promise.resolve(true)).then(() => run());
+  learnSaveInFlight = chained;
+  void chained.then(() => { if (learnSaveInFlight === chained) learnSaveInFlight = null; });
+  return chained;
+}
+
+// Writes a pending local change. False when it could not be written (conflict or error): the
+// text stays in the textarea and callers must not replace it.
+async function flushLearnSave(): Promise<boolean> {
+  if (learnSaveTimer !== null) {
+    clearTimeout(learnSaveTimer);
+    learnSaveTimer = null;
+  }
+  await learnSaveInFlight;
+  const textarea = learnTextarea();
+  if (!learnSelectedRel || !textarea) return true;
+  if (textarea.value === learnContent) return true;
+  if (learnConflict) return false;
+  return saveLearnContent(textarea.value);
+}
+
+async function selectLearnConcept(rel: string | null): Promise<void> {
+  if (learnConflictBlocks()) return;
+  if (rel === learnSelectedRel && learnTab === (rel === LEARN_READING_REL ? "reading" : "concepts")) return;
+  if (!await flushLearnSave()) return;
+  learnTab = rel === LEARN_READING_REL ? "reading" : "concepts";
+  learnMode = "preview";
+  rememberLearnSelected(rel);
+  await loadLearnFile();
+}
+
+async function setLearnTab(tab: LearnTab): Promise<void> {
+  if (learnConflictBlocks()) return;
+  if (tab === learnTab) return;
+  if (tab === "reading") {
+    await selectLearnConcept(LEARN_READING_REL);
+  } else {
+    await selectLearnConcept(chooseInitialLearnRel());
+  }
+}
+
+async function setLearnMode(mode: LearnMode): Promise<void> {
+  if (learnConflictBlocks()) return;
+  if (!await flushLearnSave()) return;
+  learnMode = mode;
+  renderLearnEditorArea();
+  focusLearnPrimary();
+}
+
+async function openLearn(): Promise<void> {
+  if (learnOpening) return;
+  learnOpening = true;
+  try {
+    learnReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Show first, so a second shortcut press or stray keystroke meets the modal, not the terminal
+    learnModal()?.classList.remove("hidden");
+    window.agentyard.send("learn-watch", true);
+    void startLearnAssistantPanel();
+    await refreshLearnList();
+    // Unresolved conflicts and text that could not be saved survive closing: keep them as they were
+    const textarea = learnTextarea();
+    const unsaved = learnSelectedRel !== null && textarea !== null && textarea.value !== learnContent;
+    if (learnConflict || (unsaved && !await flushLearnSave())) {
+      renderLearnList();
+      renderLearnEditorArea();
+      focusLearnPrimary();
+      return;
+    }
+    const previous = learnSelectedRel;
+    learnTab = "concepts";
+    const initial = chooseInitialLearnRel();
+    if (initial !== previous) learnMode = "preview";
+    rememberLearnSelected(initial);
+    await loadLearnFile();
+    focusLearnPrimary();
+  } finally {
+    learnOpening = false;
+  }
+}
+
+async function closeLearn(): Promise<void> {
+  if (!isLearnOpen() || learnOpening) return;
+  // A failed flush or an open conflict keeps the text in place for the next open
+  await flushLearnSave();
+  learnModal()?.classList.add("hidden");
+  window.agentyard.send("learn-watch", false);
+  hideLearnNewForm();
+  learnReturnFocus?.focus();
+  learnReturnFocus = null;
+}
+
+function hideLearnNewForm() {
+  document.getElementById("learn-new-form")?.classList.add("hidden");
+}
+
+async function createLearnConcept(): Promise<void> {
+  if (learnConflictBlocks()) return;
+  const topicInput = document.getElementById("learn-new-topic") as HTMLInputElement | null;
+  const titleInput = document.getElementById("learn-new-title") as HTMLInputElement | null;
+  const topic = topicInput?.value.trim() ?? "";
+  const title = titleInput?.value.trim() ?? "";
+  if (!topic || !title) {
+    showToast("Enter a topic and a concept title", "warning");
+    return;
+  }
+  if (!await flushLearnSave()) return;
+  try {
+    const created = await window.agentyard.invoke("learn-create", topic, title, activeSessionId) as {rel: string};
+    if (titleInput) titleInput.value = "";
+    hideLearnNewForm();
+    await refreshLearnList();
+    await selectLearnConcept(created.rel);
+    if (learnSelectedRel !== created.rel) return;
+    learnMode = "edit";
+    renderLearnEditorArea();
+    learnTextarea()?.focus();
+  } catch (error) {
+    learnError("learn-create", error);
+  }
+}
+
+// The file changed on disk (our own save included): refresh the list, then reconcile the open file.
+async function onLearnChanged(): Promise<void> {
+  if (!isLearnOpen()) return;
+  await learnSaveInFlight;
+  await refreshLearnList();
+  const rel = learnSelectedRel;
+  const textarea = learnTextarea();
+  if (!rel || !textarea || learnConflict) return;
+  let disk: {content: string; mtimeMs: number} | null = null;
+  try {
+    disk = await readLearnDisk(rel);
+  } catch (error) {
+    learnError("learn-read", error);
+    return;
+  }
+  // Selection moved, a conflict appeared or a save started meanwhile: that save raises its own event
+  if (learnSelectedRel !== rel || learnConflict || learnSaveInFlight !== null) return;
+  const pending = textarea.value !== learnContent;
+  if (!disk) {
+    if (pending) {
+      raiseLearnConflict();
+      return;
+    } else {
+      rememberLearnSelected(null);
+      learnContent = "";
+      learnDiskMtime = 0;
+      textarea.value = "";
+      renderLearnList();
+    }
+    renderLearnEditorArea();
+    return;
+  }
+  if (disk.mtimeMs === learnDiskMtime) return; // our own save, or nothing new
+  if (!pending || disk.content === textarea.value) {
+    learnContent = disk.content;
+    learnDiskMtime = disk.mtimeMs;
+    if (textarea.value !== disk.content) textarea.value = disk.content;
+    renderLearnEditorArea();
+    return;
+  }
+  raiseLearnConflict();
+}
+
+async function reloadLearnFromDisk(): Promise<void> {
+  const rel = learnSelectedRel;
+  const textarea = learnTextarea();
+  if (!rel || !textarea) return;
+  try {
+    const disk = await readLearnDisk(rel);
+    if (disk) {
+      learnContent = disk.content;
+      learnDiskMtime = disk.mtimeMs;
+      textarea.value = disk.content;
+    } else {
+      // The file is gone, so there is nothing to reload
+      rememberLearnSelected(null);
+      learnContent = "";
+      learnDiskMtime = 0;
+      textarea.value = "";
+    }
+    learnConflict = false;
+  } catch (error) {
+    learnError("learn-read", error);
+    return;
+  }
+  renderLearnList();
+  renderLearnEditorArea();
+}
+
+// Saves the local text over the current disk version. The conflict clears only when that succeeds.
+async function keepLearnLocal(): Promise<void> {
+  const rel = learnSelectedRel;
+  const textarea = learnTextarea();
+  if (!rel || !textarea) return;
+  try {
+    const disk = await readLearnDisk(rel);
+    if (!disk) {
+      learnError("learn-save", new Error(`"${rel}" no longer exists on disk; use Reload`));
+      return;
+    }
+    learnDiskMtime = disk.mtimeMs;
+  } catch (error) {
+    learnError("learn-read", error);
+    return;
+  }
+  if (await saveLearnContent(textarea.value)) {
+    learnConflict = false;
+    renderLearnEditorArea();
+  }
+}
+
+window.agentyard.on("learn-changed", () => { void onLearnChanged(); });
+
+// Learn assistant panel: one xterm bound to the single assistant process that main keeps alive
+// while the app runs (closing the modal does not stop it). The terminal is created the first time
+// the modal is visible and never disposed. States: idle (nothing started yet), running, exited
+// (process ended: output stays readable under the "Assistant exited" bar), failed (start returned
+// ok: false: error text instead of the terminal). Only "New conversation" resets the terminal.
+type LearnAssistantState = "idle" | "running" | "exited" | "failed";
+interface LearnAssistantInfo {ok: true; running: string; contextSessionId: string | null; contextName: string | null}
+
+let learnAssistantTerminal: Terminal | null = null;
+let learnAssistantFit: FitAddon | null = null;
+let assistantState: LearnAssistantState = "idle";
+let assistantBusy = false;
+let assistantContextId: string | null = null;
+let assistantContextName: string | null = null;
+
+window.agentyard.on("learn-assistant-output", (data: string) => {
+  learnAssistantTerminal?.write(data);
+});
+
+window.agentyard.on("learn-assistant-exit", () => {
+  assistantState = "exited";
+  renderLearnAssistant();
+});
+
+function ensureLearnAssistantTerminal(): Terminal | null {
+  const host = document.getElementById("learn-assistant-host");
+  if (!host) return null;
+  if (!learnAssistantTerminal) {
+    const terminal = new Terminal(terminalOptions());
+    const fitAddon = new FitAddon();
+    terminal.loadAddon(fitAddon);
+    attachClipboard(terminal, host);
+    terminal.onData((data) => window.agentyard.send("learn-assistant-input", data));
+    learnAssistantTerminal = terminal;
+    learnAssistantFit = fitAddon;
+    new ResizeObserver(() => refitLearnAssistant()).observe(host);
+  }
+  // Open only while the modal is visible, so xterm measures a real cell size
+  if (!learnAssistantTerminal.element && isLearnOpen()) learnAssistantTerminal.open(host);
+  return learnAssistantTerminal;
+}
+
+// Fits to the host and tells the process; null while the terminal is hidden or unmeasurable
+function refitLearnAssistant(): {cols: number; rows: number} | null {
+  if (!isLearnOpen() || !learnAssistantTerminal?.element || !learnAssistantFit) return null;
+  const dims = learnAssistantFit.proposeDimensions();
+  if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows) || dims.cols < 2 || dims.rows < 1) return null;
+  learnAssistantFit.fit();
+  if (assistantState === "running") window.agentyard.send("learn-assistant-resize", dims.cols, dims.rows);
+  return dims;
+}
+
+function renderLearnAssistant() {
+  const label = document.getElementById("learn-assistant-context");
+  if (label) {
+    label.textContent = `Context: ${assistantContextName ?? "none"}`;
+  }
+  const running = assistantState === "running";
+  document.getElementById("learn-assistant-switch")?.classList.toggle("hidden", !running || assistantContextId === activeSessionId);
+  document.getElementById("learn-assistant-exited")?.classList.toggle("hidden", assistantState !== "exited");
+  document.getElementById("learn-assistant-error")?.classList.toggle("hidden", assistantState !== "failed");
+  document.getElementById("learn-assistant-host")?.classList.toggle("hidden", assistantState === "failed");
+  for (const id of ["learn-assistant-new", "learn-assistant-exited-new", "learn-assistant-switch"]) {
+    (document.getElementById(id) as HTMLButtonElement | null)?.toggleAttribute("disabled", assistantBusy);
+  }
+}
+
+// start: reuse a running assistant (or start one); restart: kill it and begin a new conversation
+async function runLearnAssistantStart(channel: "learn-assistant-start" | "learn-assistant-restart") {
+  if (assistantBusy) return;
+  const terminal = ensureLearnAssistantTerminal();
+  if (!terminal) return;
+  assistantBusy = true;
+  renderLearnAssistant();
+  try {
+    const dims = refitLearnAssistant();
+    const cols = dims?.cols ?? 80;
+    const rows = dims?.rows ?? 24;
+    const result = await window.agentyard.invoke(channel, cols, rows, activeSessionId) as LearnAssistantInfo | {ok: false; error: string};
+    if (!result.ok) {
+      assistantState = "failed";
+      assistantContextId = null;
+      assistantContextName = null;
+      const errorBox = document.getElementById("learn-assistant-error");
+      if (errorBox) errorBox.textContent = result.error;
+      showToast(`${channel} failed: ${result.error}`, "error");
+      return;
+    }
+    // Reset only now: output of the replaced process still in transit must not land in the fresh terminal.
+    // RIS through the parser: xterm's reset method would leave an escape sequence the old process opened.
+    if (channel === "learn-assistant-restart") terminal.write(TERMINAL_FULL_RESET);
+    assistantContextId = result.contextSessionId;
+    assistantContextName = result.contextName;
+    // An ok reply means main holds a live process; a later exit arrives through the exit listener
+    assistantState = "running";
+    // The size may have changed while the call was in flight
+    refitLearnAssistant();
+  } catch (error) {
+    assistantState = "failed";
+    const errorBox = document.getElementById("learn-assistant-error");
+    if (errorBox) errorBox.textContent = error instanceof Error ? error.message : String(error);
+    learnError(channel, error);
+  } finally {
+    assistantBusy = false;
+    renderLearnAssistant();
+  }
+}
+
+// Called once the modal is visible. An exited assistant stays as it is (so its error can be read)
+// until the user starts a new conversation.
+async function startLearnAssistantPanel(): Promise<void> {
+  if (ensureLearnAssistantTerminal() === null) return;
+  refitLearnAssistant();
+  if (assistantState === "exited" || assistantBusy) {
+    renderLearnAssistant();
+    return;
+  }
+  await runLearnAssistantStart("learn-assistant-start");
+}
+
+document.getElementById("learn-assistant-new")?.addEventListener("click", () => {
+  void runLearnAssistantStart("learn-assistant-restart").then(() => learnAssistantTerminal?.focus());
+});
+document.getElementById("learn-assistant-exited-new")?.addEventListener("click", () => {
+  void runLearnAssistantStart("learn-assistant-restart").then(() => learnAssistantTerminal?.focus());
+});
+document.getElementById("learn-assistant-switch")?.addEventListener("click", async () => {
+  if (assistantBusy || assistantState !== "running" || assistantContextId === activeSessionId) return;
+  assistantBusy = true;
+  renderLearnAssistant();
+  try {
+    const result = await window.agentyard.invoke("learn-assistant-context", activeSessionId) as
+      {contextSessionId: string | null; contextName: string | null; message: string};
+    assistantContextId = result.contextSessionId;
+    assistantContextName = result.contextName;
+    // A paste, not typed keys, and no Enter: a permission prompt or a half-typed question on the
+    // assistant's screen must not be answered or sent by the switch. xterm brackets the paste when
+    // the program enabled bracketed paste.
+    learnAssistantTerminal?.paste(result.message);
+    showToast("Context pasted into the assistant. Press Enter to send it.", "info");
+    learnAssistantTerminal?.focus();
+  } catch (error) {
+    learnError("learn-assistant-context", error);
+  } finally {
+    assistantBusy = false;
+    renderLearnAssistant();
+  }
+});
+window.addEventListener("resize", () => { refitLearnAssistant(); });
+// End of Learn assistant panel
+
+const learnStatusSelect = document.getElementById("learn-status") as HTMLSelectElement | null;
+learnStatusSelect?.replaceChildren(...LEARN_STATUSES.map(status => {
+  const option = document.createElement("option");
+  option.value = status;
+  option.textContent = `${STATUS_MARK[status]} ${STATUS_LABEL[status]}`;
+  return option;
+}));
+document.getElementById("learn-status")?.addEventListener("change", async () => {
+  if (learnConflictBlocks()) return;
+  const textarea = learnTextarea();
+  if (!textarea || !learnSelectedRel) return;
+  const status = (document.getElementById("learn-status") as HTMLSelectElement).value as LearnStatus;
+  const clean = textarea.value === learnContent;
+  const saved = await saveLearnContent(setConceptStatus(textarea.value, status));
+  // Like the checkbox toggle: with no other local edit, a conflict means someone (usually the
+  // assistant) wrote a newer file. Show it, with its status, rather than a bar whose "Keep mine"
+  // would overwrite that write with this status change. Other unsaved edits keep the bar.
+  if (!saved && learnConflict && clean) await reloadLearnFromDisk();
+});
+
+document.getElementById("learn-tab-concepts")?.addEventListener("click", () => { void setLearnTab("concepts"); });
+document.getElementById("learn-tab-reading")?.addEventListener("click", () => { void setLearnTab("reading"); });
+document.getElementById("learn-mode-preview")?.addEventListener("click", () => { void setLearnMode("preview"); });
+document.getElementById("learn-mode-edit")?.addEventListener("click", () => { void setLearnMode("edit"); });
+
+document.getElementById("learn-textarea")?.addEventListener("input", () => {
+  if (learnSaveTimer !== null) clearTimeout(learnSaveTimer);
+  learnSaveTimer = null;
+  if (learnConflict) return; // nothing is saved until the conflict is resolved
+  learnSaveTimer = setTimeout(() => { void flushLearnSave(); }, LEARN_SAVE_DELAY_MS);
+});
+
+document.getElementById("learn-new")?.addEventListener("click", () => {
+  if (learnConflictBlocks()) return;
+  const form = document.getElementById("learn-new-form");
+  const topicInput = document.getElementById("learn-new-topic") as HTMLInputElement | null;
+  form?.classList.remove("hidden");
+  if (topicInput && !topicInput.value) {
+    topicInput.value = learnTopics.find(t => t.concepts.some(c => c.rel === learnSelectedRel))?.name ?? "";
+  }
+  (document.getElementById(topicInput?.value ? "learn-new-title" : "learn-new-topic") as HTMLElement | null)?.focus();
+});
+document.getElementById("learn-new-create")?.addEventListener("click", () => { void createLearnConcept(); });
+document.getElementById("learn-new-cancel")?.addEventListener("click", hideLearnNewForm);
+const learnCreateOnEnter = (e: Event) => {
+  if ((e as KeyboardEvent).key === "Enter") {
+    e.preventDefault();
+    void createLearnConcept();
+  }
+};
+document.getElementById("learn-new-topic")?.addEventListener("keydown", learnCreateOnEnter);
+document.getElementById("learn-new-title")?.addEventListener("keydown", learnCreateOnEnter);
+
+document.getElementById("learn-delete")?.addEventListener("click", async () => {
+  if (learnConflictBlocks()) return;
+  const rel = learnSelectedRel;
+  if (!rel || rel === LEARN_READING_REL) return;
+  const concept = learnTopics.flatMap(t => t.concepts).find(c => c.rel === rel);
+  if (!confirm(`Delete the concept "${concept?.title ?? rel}"?`)) return;
+  if (learnSaveTimer !== null) {
+    clearTimeout(learnSaveTimer);
+    learnSaveTimer = null;
+  }
+  await learnSaveInFlight;
+  try {
+    await window.agentyard.invoke("learn-delete", rel);
+  } catch (error) {
+    learnError("learn-delete", error);
+    return;
+  }
+  rememberLearnSelected(null);
+  await refreshLearnList();
+  learnMode = "preview";
+  rememberLearnSelected(chooseInitialLearnRel());
+  await loadLearnFile();
+});
+
+document.getElementById("learn-conflict-reload")?.addEventListener("click", () => { void reloadLearnFromDisk(); });
+document.getElementById("learn-conflict-keep")?.addEventListener("click", () => { void keepLearnLocal(); });
+
+document.getElementById("learn-close")?.addEventListener("click", () => { void closeLearn(); });
+learnModal()?.addEventListener("mousedown", (e) => {
+  if (e.target === e.currentTarget) void closeLearn();
+});
 
 // Quick Open (Ctrl+P): find a file in the active session's project directories and read it here
 const quickOpenModal = () => document.getElementById("quick-open-modal");
@@ -6422,6 +7219,10 @@ function applySettingsToAllTerminals() {
     }
   });
   sideShells.forEach(shell => Object.assign(shell.terminal.options, terminalOptions()));
+  if (learnAssistantTerminal) {
+    Object.assign(learnAssistantTerminal.options, terminalOptions());
+    refitLearnAssistant();
+  }
   refitVisibleTerminals();
 }
 

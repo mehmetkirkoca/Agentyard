@@ -33,6 +33,7 @@
   "devDependencies": {
     "@electron/rebuild": "^4.0.1",
     "@types/jest": "^30.0.0",
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^24.6.2",
     "@types/uuid": "^10.0.0",
     "autoprefixer": "^10.4.21",
@@ -50,6 +51,7 @@
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-search": "^0.15.0",
     "electron-store": "^11.0.0",
+    "markdown-it": "^15.0.3",
     "node-pty": "^1.1.0",
     "simple-git": "^4.0.2",
     "uuid": "^13.0.2",
