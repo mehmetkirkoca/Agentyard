@@ -2460,7 +2460,8 @@ function selectJob(slug: string) {
   renderJobs();
 }
 
-function buildJobRow(view: JobRowView): HTMLElement {
+// position: 1-based place in the list as shown (tab, filters and sort applied)
+function buildJobRow(view: JobRowView, position: number): HTMLElement {
   const row = jobsEl("button", "jobs-row");
   row.type = "button";
   row.dataset.slug = view.job.slug;
@@ -2481,13 +2482,13 @@ function buildJobRow(view: JobRowView): HTMLElement {
   const priority = jobsEl("span", "jobs-row-priority");
   priority.append(jobPriorityBadge(view.job.priority));
 
-  row.append(name, priority, progress, jobsEl("span", "jobs-next", view.next), dots);
+  row.append(jobsEl("span", "jobs-row-num", String(position)), name, priority, progress, jobsEl("span", "jobs-next", view.next), dots);
   row.addEventListener("click", () => selectJob(view.job.slug));
   attachJobDrag(row, view.job.slug);
   return row;
 }
 
-function buildJobCard(view: JobRowView): HTMLElement {
+function buildJobCard(view: JobRowView, position: number): HTMLElement {
   const card = jobsEl("button", "jobs-card");
   card.type = "button";
   card.dataset.slug = view.job.slug;
@@ -2497,7 +2498,7 @@ function buildJobCard(view: JobRowView): HTMLElement {
   card.setAttribute("aria-pressed", String(view.job.slug === jobsSelectedSlug));
 
   const head = jobsEl("span", "jobs-card-head");
-  head.append(jobsEl("span", "jobs-name", view.job.title), jobPriorityBadge(view.job.priority), jobsEl("span", jobTagClass(view.label), view.label));
+  head.append(jobsEl("span", "jobs-card-num", String(position)), jobsEl("span", "jobs-name", view.job.title), jobPriorityBadge(view.job.priority), jobsEl("span", jobTagClass(view.label), view.label));
 
   const progress = jobsEl("span", "jobs-progress");
   progress.append(jobBar(view), jobsEl("span", "jobs-pct", `${view.pct}%`));
@@ -2818,15 +2819,16 @@ function renderJobs() {
     if (jobsView === "list" && visible.length > 0) {
       const head = jobsEl("div", "jobs-row jobs-row-head");
       head.append(
+        jobsEl("span", "jobs-row-num", "#"),
         buildJobsSortHeader("job", "Job"),
         buildJobsSortHeader("priority", "Priority"),
         buildJobsSortHeader("progress", "Progress"),
         jobsEl("span", "", "Next item"),
         buildJobsSortHeader("sessions", "Sessions", "jobs-row-dots"),
       );
-      list.replaceChildren(head, ...visible.map(buildJobRow));
+      list.replaceChildren(head, ...visible.map((view, index) => buildJobRow(view, index + 1)));
     } else {
-      list.replaceChildren(...visible.map(buildJobCard));
+      list.replaceChildren(...visible.map((view, index) => buildJobCard(view, index + 1)));
     }
   }
   const sortHint = document.getElementById("jobs-sort-hint");

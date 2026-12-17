@@ -2504,7 +2504,7 @@ body {
 
   .jobs-row {
     display: grid;
-    grid-template-columns: minmax(0, 30fr) minmax(0, 9fr) minmax(0, 22fr) minmax(0, 27fr) minmax(0, 10fr);
+    grid-template-columns: 28px minmax(0, 30fr) minmax(0, 9fr) minmax(0, 22fr) minmax(0, 27fr) minmax(0, 10fr);
     align-items: center;
     gap: 12px;
     width: 100%;
@@ -2559,6 +2559,21 @@ body {
     text-transform: uppercase;
     color: var(--vsc-fg-muted);
     background-color: #2a2a2b;
+  }
+
+  /* Wide enough for 3 digits */
+  .jobs-row-num {
+    min-width: 0;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: var(--vsc-fg-muted);
+  }
+
+  .jobs-card-num {
+    @apply flex-none;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--vsc-fg-muted);
   }
 
   .jobs-row-name,

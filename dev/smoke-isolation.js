@@ -1227,6 +1227,11 @@ async function checkJobs(cdp, results, home, created) {
   }
   const prioritiesShown = await settle(async () => await text(`${modalRow(manual[1])}?.querySelector(".jobs-priority")`) === "High"
     && await text(`${modalRow(manual[0])}?.querySelector(".jobs-priority")`) === "Low", "Low and High badges in manual order");
+  const rowNums = () => cdp.evaluate(`[...document.querySelectorAll(${JSON.stringify(rowsSelector)})].map(r => [r.dataset.slug, r.querySelector(".jobs-row-num")?.textContent])`);
+  const numsBefore = await rowNums();
+  results.check("the list numbers its rows from 1 in the manual order, under a # header",
+    JSON.stringify(numsBefore) === JSON.stringify(manual.map((s, i) => [s, String(i + 1)]))
+    && await text(`document.querySelector("#jobs-list .jobs-row-head .jobs-row-num")`) === "#", numsBefore);
   results.check("before sorting, the manual order shows Low then High", manual.length === 2 && !!prioritiesShown && JSON.stringify(await rowSlugs(rowsSelector)) === JSON.stringify(manual), manual);
   await click(sortButton("priority"), "the Priority header");
   const sortedAsc = await settle(async () => JSON.stringify(await rowSlugs(rowsSelector)) === JSON.stringify([manual[1], manual[0]])
@@ -1235,6 +1240,9 @@ async function checkJobs(cdp, results, home, created) {
     && await text(sortButton("priority")) === "Priority▲"
     && await cdp.evaluate(`${sortButton("priority")}.getAttribute("aria-label")`) === "Sort by Priority, sorted ascending",
   {rows: await rowSlugs(rowsSelector), jobsSort: await storedSort(), header: await text(sortButton("priority"))});
+  const numsSorted = await rowNums();
+  results.check("after sorting by Priority the numbers still run 1..N in the new order",
+    JSON.stringify(numsSorted) === JSON.stringify([[manual[1], "1"], [manual[0], "2"]]), numsSorted);
   results.check("the footer says the list is sorted by Priority and rows are not draggable",
     await text(byId("jobs-sort-hint")) === "Sorted by Priority — click the header again for manual order"
     && await cdp.evaluate(`[...document.querySelectorAll(${JSON.stringify(rowsSelector)})].every(r => !r.draggable)`),

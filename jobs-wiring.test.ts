@@ -295,7 +295,7 @@ describe("Jobs priority wiring", () => {
 
   it("adds the Priority column to the list header", () => {
     expect(jobsBlock()).toMatch(/"Job"[\s\S]{0,400}"Priority"[\s\S]{0,400}"Progress"[\s\S]{0,400}"Next item"[\s\S]{0,400}"Sessions"/);
-    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\);/);
+    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: \d+px minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\);/);
   });
 
   it("colours the badges red, amber and grey", () => {
@@ -627,6 +627,35 @@ describe("Jobs filter bar wiring", () => {
     expect(select).toMatch(/max-width: \d+px/);
     expect(select).toMatch(/text-overflow: ellipsis/);
     expect(css).toMatch(/\.jobs-filter-menu\.hidden/);
+  });
+});
+
+describe("Jobs row numbers wiring", () => {
+  const fn = (name: string) => {
+    const block = jobsBlock();
+    const start = block.indexOf(`function ${name}(`);
+    return start < 0 ? "" : block.slice(start, block.indexOf("\n}\n", start));
+  };
+
+  it("numbers rows and cards by their position in the list as shown", () => {
+    const render = fn("renderJobs");
+    expect(render).toContain("visible.map((view, index) => buildJobRow(view, index + 1))");
+    expect(render).toContain("visible.map((view, index) => buildJobCard(view, index + 1))");
+    expect(fn("buildJobRow")).toMatch(/^function buildJobRow\(view: JobRowView, position: number\): HTMLElement/);
+    expect(fn("buildJobRow")).toMatch(/row\.append\(jobsEl\("span", "jobs-row-num", String\(position\)\), /);
+    expect(fn("buildJobCard")).toMatch(/jobsEl\("span", "jobs-card-num", String\(position\)\)/);
+  });
+
+  it("starts the header with a plain # cell that does not sort", () => {
+    expect(fn("renderJobs")).toMatch(/head\.append\(\s*jobsEl\("span", "jobs-row-num", "#"\),\s*buildJobsSortHeader\("job", "Job"\)/);
+  });
+
+  it("styles the number narrow, right-aligned, tabular and muted", () => {
+    const rule = /\.jobs-row-num \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(rule).toContain("text-align: right");
+    expect(rule).toContain("font-variant-numeric: tabular-nums");
+    expect(rule).toContain("color: var(--vsc-fg-muted)");
+    expect(css).toMatch(/\.jobs-card-num \{[^}]*font-variant-numeric: tabular-nums/);
   });
 });
 
