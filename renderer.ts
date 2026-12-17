@@ -2830,6 +2830,8 @@ function renderJobs() {
   if (list) {
     list.classList.toggle("jobs-list-cards", jobsView === "cards");
     list.classList.toggle("jobs-list-rows", jobsView === "list");
+    // The # column is as wide as the longest row number, so a short list has no empty space on the left
+    list.style.setProperty("--jobs-num-w", `${String(visible.length).length}ch`);
     if (jobsView === "list" && visible.length > 0) {
       const head = jobsEl("div", "jobs-row jobs-row-head");
       head.append(

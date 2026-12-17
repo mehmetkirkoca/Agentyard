@@ -2536,7 +2536,7 @@ body {
 
   .jobs-row {
     display: grid;
-    grid-template-columns: 22px minmax(0, 30fr) minmax(0, 9fr) minmax(0, 22fr) minmax(0, 27fr) minmax(0, 10fr);
+    grid-template-columns: var(--jobs-num-w, 2ch) minmax(0, 30fr) minmax(0, 9fr) minmax(0, 22fr) minmax(0, 27fr) minmax(0, 10fr);
     align-items: center;
     gap: 12px;
     width: 100%;

@@ -296,7 +296,7 @@ describe("Jobs priority wiring", () => {
 
   it("adds the Priority column to the list header", () => {
     expect(jobsBlock()).toMatch(/"Job"[\s\S]{0,400}"Priority"[\s\S]{0,400}"Progress"[\s\S]{0,400}"Next item"[\s\S]{0,400}"Sessions"/);
-    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: 22px minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\);/);
+    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: var\(--jobs-num-w, 2ch\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\);/);
   });
 
   it("colours the badges red, amber and grey", () => {
@@ -701,7 +701,11 @@ describe("Jobs title edit wiring", () => {
 });
 
 describe("Jobs list layout and view toggle", () => {
-  it("starts the # column right after an 8px left padding, 22px wide, 6px from the title", () => {
+  it("sizes the # column to the widest row number so short lists have no empty space on the left", () => {
+    expect(source.slice(source.indexOf("function renderJobs("), source.indexOf("\n}\n", source.indexOf("function renderJobs(")))).toMatch(/list\.style\.setProperty\("--jobs-num-w", `\$\{String\(visible\.length\)\.length\}ch`\);/);
+  });
+
+  it("starts the # column right after an 8px left padding, 6px from the title", () => {
     const row = /\.jobs-row \{[^}]*\}/.exec(css)?.[0] ?? "";
     expect(row).toContain("padding: 6px 12px 6px 8px;");
     expect(row).toContain("box-shadow: inset 3px 0 0 transparent;");
