@@ -139,6 +139,24 @@ export function addJobItem(dir: string, slug: unknown, text: unknown): void {
   writeAtomic(file, addItem(readFile(file, String(slug)), itemText));
 }
 
+// Permanent: unlinks that one file (lstat, so a folder or a missing file is refused, never recursed into).
+export function deleteJob(dir: string, slug: unknown): void {
+  const file = jobFile(dir, slug);
+  const id = String(slug);
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(file);
+  } catch (err) {
+    return fail("delete", id, err);
+  }
+  if (!stat.isFile()) fail("delete", id, new Error("the job path is not a file"));
+  try {
+    fs.unlinkSync(file);
+  } catch (err) {
+    fail("delete", id, err);
+  }
+}
+
 export function setJobPriority(dir: string, slug: unknown, priority: unknown): void {
   const value = assertPriority(priority);
   const file = jobFile(dir, slug);

@@ -2353,6 +2353,7 @@ body {
 
   .jobs-new-title.hidden,
   .jobs-sort-hint.hidden,
+  .jobs-delete-confirm.hidden,
   .jobs-detail.hidden {
     display: none;
   }
@@ -2530,6 +2531,26 @@ body {
 
   .jobs-priority-compact {
     font-size: 10px;
+  }
+
+  .jobs-delete-btn:hover {
+    color: var(--vsc-danger);
+  }
+
+  .jobs-delete-confirm {
+    @apply flex flex-wrap items-center;
+    gap: 8px;
+    padding: 6px 8px;
+    font-size: 12px;
+    color: var(--vsc-fg-strong);
+    border: 1px solid var(--vsc-danger);
+    border-radius: 4px;
+  }
+
+  .jobs-delete-text {
+    @apply flex-1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .jobs-priority-row {

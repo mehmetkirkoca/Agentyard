@@ -271,6 +271,12 @@
               <div class="jobs-detail-title-row">
                 <h3 id="jobs-detail-title" class="jobs-detail-title"></h3>
                 <button id="jobs-open-file" class="learn-small-btn" title="Open the job file in the editor">Open file</button>
+                <button id="jobs-delete" class="learn-small-btn jobs-delete-btn" title="Delete this job permanently (Del)">Delete job</button>
+              </div>
+              <div id="jobs-delete-confirm" class="jobs-delete-confirm hidden" role="group" aria-label="Confirm delete">
+                <span id="jobs-delete-text" class="jobs-delete-text"></span>
+                <button id="jobs-delete-yes" class="btn-danger jobs-delete-yes">Yes</button>
+                <button id="jobs-delete-no" class="btn-secondary jobs-delete-no">No</button>
               </div>
               <div class="jobs-progress jobs-progress-large">
                 <span class="jobs-bar"><span id="jobs-detail-fill" class="jobs-bar-fill"></span></span>
@@ -305,7 +311,7 @@
           </div>
         </div>
         <div class="jobs-footer">
-          <span><kbd>↑ ↓</kbd> move · <kbd>Alt+↑ ↓</kbd> reorder · <kbd>Space</kbd> checklist · <kbd>Enter</kbd> open session · <kbd>Esc</kbd> close</span>
+          <span><kbd>↑ ↓</kbd> move · <kbd>Alt+↑ ↓</kbd> reorder · <kbd>Space</kbd> checklist · <kbd>Enter</kbd> open session · <kbd>Esc</kbd> close · <kbd>Del</kbd> delete</span>
           <span id="jobs-sort-hint" class="jobs-sort-hint hidden"></span>
           <span class="jobs-header-spacer"></span>
           <span>Progress = checked items / all items</span>

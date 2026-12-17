@@ -1328,9 +1328,10 @@ window.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape" && isJobsOpen()) {
     e.preventDefault();
     e.stopPropagation();
-    // An open inline input is cancelled first; the next Esc closes the modal
+    // An open inline input or delete confirmation is cancelled first; the next Esc closes the modal
     const itemInput = document.getElementById("jobs-item-input") as HTMLInputElement | null;
-    if (!document.getElementById("jobs-new-title")?.classList.contains("hidden")) hideJobsNewTitle();
+    if (!document.getElementById("jobs-delete-confirm")?.classList.contains("hidden")) hideJobsDeleteConfirm();
+    else if (!document.getElementById("jobs-new-title")?.classList.contains("hidden")) hideJobsNewTitle();
     else if (itemInput && document.activeElement === itemInput) {
       itemInput.value = "";
       document.getElementById("jobs-list")?.focus();
@@ -2177,6 +2178,8 @@ let jobsPendingSlug: string | undefined;
 let jobsCreating = false;
 let jobsItemBusy = false;
 let jobsPriorityBusy = false;
+let jobsDeleteSlug: string | null = null;
+let jobsDeleting = false;
 let jobsRefreshSeq = 0;
 let jobsReturnFocus: HTMLElement | null = null;
 
@@ -2415,6 +2418,7 @@ function renderJobDetail(view: JobRowView | undefined) {
   }
   const pct = document.getElementById("jobs-detail-pct");
   if (pct) pct.textContent = `${view.pct}%`;
+  if (jobsDeleteSlug !== null && jobsDeleteSlug !== view.job.slug) hideJobsDeleteConfirm();
   const priority = document.getElementById("jobs-priority") as HTMLSelectElement | null;
   if (priority) {
     priority.value = view.job.priority ?? "";
@@ -2556,6 +2560,7 @@ function closeJobs(): void {
   if (!isJobsOpen()) return;
   jobsModal()?.classList.add("hidden");
   hideJobsNewTitle();
+  hideJobsDeleteConfirm();
   jobsReturnFocus?.focus();
   jobsReturnFocus = null;
 }
@@ -2649,6 +2654,57 @@ async function setJobsPriority(slug: string, priority: JobPriority | null): Prom
   await refreshJobs();
 }
 
+// Inline confirmation in the detail pane (no blocking dialog); No is focused so Enter does not delete
+function showJobsDeleteConfirm(slug: string) {
+  const job = jobsData.find(candidate => candidate.slug === slug);
+  const box = document.getElementById("jobs-delete-confirm");
+  const text = document.getElementById("jobs-delete-text");
+  if (!job || !box || !text) return;
+  jobsDeleteSlug = slug;
+  text.textContent = `Delete "${job.title}" permanently?`;
+  box.classList.remove("hidden");
+  document.getElementById("jobs-delete-no")?.focus();
+}
+
+function hideJobsDeleteConfirm() {
+  const box = document.getElementById("jobs-delete-confirm");
+  const hadFocus = !!box && box.contains(document.activeElement);
+  jobsDeleteSlug = null;
+  box?.classList.add("hidden");
+  if (hadFocus && isJobsOpen()) {
+    focusSelectedJob();
+    if (!jobsModal()?.contains(document.activeElement)) document.getElementById("jobs-list")?.focus();
+  }
+}
+
+async function deleteJobFromConfirm(): Promise<void> {
+  const slug = jobsDeleteSlug;
+  if (!slug || jobsDeleting) return;
+  const title = jobsData.find(job => job.slug === slug)?.title ?? slug;
+  // The next visible job takes the selection, else the previous one, else none
+  const visible = orderedJobViews().filter(view => jobMatchesFilter(view, jobsFilter)).map(view => view.job.slug);
+  const index = visible.indexOf(slug);
+  const next = index >= 0 ? visible[index + 1] ?? visible[index - 1] ?? null : null;
+  jobsDeleting = true;
+  try {
+    await window.agentyard.invoke("jobs-delete", slug);
+  } catch (error) {
+    jobsError("jobs-delete", error);
+    jobsDeleting = false;
+    hideJobsDeleteConfirm();
+    await refreshJobs();
+    return;
+  }
+  jobsDeleting = false;
+  saveJobsOrder(jobsOrder().filter(s => s !== slug));
+  if (jobsSelectedSlug === slug) jobsSelectedSlug = next;
+  hideJobsDeleteConfirm();
+  showToast(`Deleted "${title}"`, "info");
+  await refreshJobs();
+  focusSelectedJob();
+  if (!jobsModal()?.contains(document.activeElement)) document.getElementById("jobs-list")?.focus();
+}
+
 async function addJobsItemFromInput(): Promise<void> {
   const input = jobsItemInput();
   const text = input?.value.trim() ?? "";
@@ -2693,6 +2749,11 @@ document.getElementById("jobs-item-input")?.addEventListener("keydown", (e) => {
   void addJobsItemFromInput();
 });
 document.getElementById("jobs-item-add")?.addEventListener("click", () => { void addJobsItemFromInput(); });
+document.getElementById("jobs-delete")?.addEventListener("click", () => {
+  if (jobsSelectedSlug) showJobsDeleteConfirm(jobsSelectedSlug);
+});
+document.getElementById("jobs-delete-yes")?.addEventListener("click", () => { void deleteJobFromConfirm(); });
+document.getElementById("jobs-delete-no")?.addEventListener("click", () => { hideJobsDeleteConfirm(); });
 document.getElementById("jobs-priority")?.addEventListener("change", (e) => {
   const value = (e.currentTarget as HTMLSelectElement).value;
   if (!jobsSelectedSlug) return;
@@ -2831,6 +2892,9 @@ function onJobsListKeydown(e: KeyboardEvent) {
   } else if (e.key === "Enter") {
     e.preventDefault();
     if (jobsSelectedSlug) openMostRecentJobSession(jobsSelectedSlug);
+  } else if (e.key === "Delete") {
+    e.preventDefault();
+    if (jobsSelectedSlug) showJobsDeleteConfirm(jobsSelectedSlug);
   }
 }
 

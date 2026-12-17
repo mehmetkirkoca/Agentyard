@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
-  addJobItem, createJob, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, setJobPriority, toggleJobItem, unlinkSession,
+  addJobItem, createJob, deleteJob, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, setJobPriority, toggleJobItem, unlinkSession,
 } from "./jobs-store";
 import {jobsDir} from "./claude-paths";
 
@@ -256,5 +256,49 @@ describe("setJobPriority", () => {
     }
     expect(() => setJobPriority(dir, "missing", "high")).toThrow(/Could not read "missing"/);
     expect(fs.existsSync(path.join(dir, "missing.md"))).toBe(false);
+  });
+});
+
+describe("deleteJob", () => {
+  it("removes only that job's file", () => {
+    const a = createJob(dir, "Keep me", "2026-12-17");
+    const b = createJob(dir, "Remove me", "2026-12-17");
+    fs.writeFileSync(path.join(dir, "notes.txt"), "x");
+    deleteJob(dir, b.slug);
+    expect(fs.existsSync(path.join(dir, `${b.slug}.md`))).toBe(false);
+    expect(listJobs(dir).map(j => j.slug)).toEqual([a.slug]);
+    expect(fs.readFileSync(path.join(dir, "notes.txt"), "utf8")).toBe("x");
+  });
+
+  it("deletes hand-made files whose names are not slugs", () => {
+    fs.writeFileSync(path.join(dir, "HBY-347 Ödeme.md"), "- [ ] Step\n");
+    deleteJob(dir, "HBY-347 Ödeme");
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it("refuses a missing job readably", () => {
+    expect(() => deleteJob(dir, "missing")).toThrow(/Could not delete "missing"/);
+  });
+
+  it("rejects bad ids and never leaves the folder", () => {
+    const outside = path.join(path.dirname(dir), `${path.basename(dir)}-outside.md`);
+    fs.writeFileSync(outside, "keep");
+    fs.writeFileSync(path.join(dir, "ok.md"), "keep");
+    try {
+      for (const bad of ["../x", `../${path.basename(dir)}-outside`, ".hidden", "a/b", "a\\b", "", "a\u0000b", "x".repeat(121), 5, null]) {
+        expect(() => deleteJob(dir, bad)).toThrow();
+      }
+      expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+      expect(read("ok")).toBe("keep");
+    } finally {
+      fs.rmSync(outside, {force: true});
+    }
+  });
+
+  it("refuses a folder named like a job and leaves it in place", () => {
+    fs.mkdirSync(path.join(dir, "folder.md"));
+    fs.writeFileSync(path.join(dir, "folder.md", "inner.md"), "keep");
+    expect(() => deleteJob(dir, "folder")).toThrow(/not a file/);
+    expect(fs.readFileSync(path.join(dir, "folder.md", "inner.md"), "utf8")).toBe("keep");
   });
 });

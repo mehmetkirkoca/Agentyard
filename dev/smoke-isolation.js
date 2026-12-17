@@ -1285,6 +1285,36 @@ async function checkJobs(cdp, results, home, created) {
       results.check("notes written into the job file appear in #jobs-notes as plain text", !!notesShown, {notes: await text(byId("jobs-notes"))});
     }
   }
+  // ---- Delete: Delete key + Esc and the button + No keep the job; Yes removes the file, the row, the order entry
+  const delSlug = "ikinci-is";
+  const delTitle = "İkinci iş";
+  const confirmShown = () => cdp.evaluate(`!${byId("jobs-delete-confirm")}.classList.contains("hidden")`);
+  const delPrompt = `Delete "${delTitle}" permanently?`;
+  await click(modalRow(delSlug), "the job to delete");
+  await settle(async () => await text(byId("jobs-detail-title")) === delTitle && await cdp.evaluate(`document.activeElement === ${modalRow(delSlug)}`), "the job to delete selected");
+  await press("Delete", "Delete", 46);
+  const askedByKey = await settle(async () => await confirmShown() && await text(byId("jobs-delete-text")) === delPrompt, "the delete confirmation from the Delete key");
+  results.check("the Delete key on the list asks inline with the exact text", !!askedByKey, {text: await text(byId("jobs-delete-text"))});
+  await press("Escape", "Escape", 27);
+  const escKept = await settle(async () => !await confirmShown() && await isOpen(), "the confirmation cancelled by Esc");
+  results.check("Esc cancels the confirmation, keeps the modal open and the file", !!escKept && readJob(delSlug) !== null, {open: await isOpen(), confirm: await confirmShown()});
+  await click(byId("jobs-delete"), "Delete job");
+  await settle(() => confirmShown(), "the confirmation from the button");
+  await click(byId("jobs-delete-no"), "No");
+  const noKept = await settle(async () => !await confirmShown(), "the confirmation cancelled by No");
+  results.check("No cancels the confirmation and keeps the file", !!noKept && readJob(delSlug) !== null);
+  const delToastsBefore = (await toasts()).length;
+  await click(byId("jobs-delete"), "Delete job");
+  await settle(() => confirmShown(), "the confirmation from the button");
+  await click(byId("jobs-delete-yes"), "Yes");
+  const deleted = await settle(async () => readJob(delSlug) === null && !await cdp.evaluate(`!!${modalRow(delSlug)}`)
+    && !(await storedOrder() ?? []).includes(delSlug) && !await cdp.evaluate(`!!${sidebarRow(delTitle)}`), "the deleted job gone everywhere");
+  const delToasts = (await toasts()).slice(delToastsBefore);
+  results.check("Yes deletes the file, the row, the sidebar row and the jobsOrder entry, with a Deleted toast", !!deleted
+    && delToasts.some(t => t.text.includes(`Deleted "${delTitle}"`)) && !await confirmShown()
+    && [slug, handSlug].includes(await cdp.evaluate(`document.querySelector("#jobs-list .jobs-row.selected")?.dataset.slug ?? null`)),
+  {files: fs.readdirSync(jobsDir), jobsOrder: await storedOrder(), toasts: delToasts, selected: await cdp.evaluate(`document.querySelector("#jobs-list .jobs-row.selected")?.dataset.slug ?? null`)});
+
   await click(byId("jobs-close"));
   results.check("Jobs closes with its close button", !!await settle(async () => !await isOpen(), "Jobs closed"));
 

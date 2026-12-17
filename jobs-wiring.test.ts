@@ -25,6 +25,7 @@ describe("Jobs modal wiring", () => {
   const buttons = [
     "jobs-close", "jobs-filter-active", "jobs-filter-waiting", "jobs-filter-done", "jobs-filter-all",
     "jobs-view-list", "jobs-view-cards", "jobs-new", "jobs-item-add", "jobs-open-file", "jobs-section-open",
+    "jobs-delete", "jobs-delete-yes", "jobs-delete-no",
   ];
   const inputs = ["jobs-new-title", "jobs-item-input"];
   const selects = ["jobs-priority"];
@@ -353,6 +354,67 @@ describe("Jobs column sort wiring", () => {
     expect(fn("renderJobs")).toContain("`Sorted by ${JOB_SORT_LABEL[jobsSort.key]} — click the header again for manual order`");
     expect(fn("renderJobs")).toMatch(/jobs-sort-hint[\s\S]{0,300}classList\.toggle\("hidden", !jobsSort\)/);
     expect(css).toMatch(/\.jobs-sort-btn \{/);
+  });
+});
+
+describe("Jobs delete wiring", () => {
+  const fn = (name: string) => {
+    const block = jobsBlock();
+    const start = block.indexOf(`function ${name}(`);
+    return start < 0 ? "" : block.slice(start, block.indexOf("\n}\n", start));
+  };
+
+  it("has the Delete job button and a hidden inline confirmation in the detail pane", () => {
+    const detail = html.slice(html.indexOf('id="jobs-detail"'), html.indexOf('<div class="jobs-footer">'));
+    expect(detail).toMatch(/<button id="jobs-delete" [^>]*>Delete job<\/button>/);
+    expect(detail).toMatch(/<div id="jobs-delete-confirm" class="jobs-delete-confirm hidden"[^>]*>[\s\S]*id="jobs-delete-text"[\s\S]*<button id="jobs-delete-yes" class="btn-danger[^"]*"[^>]*>Yes<\/button>[\s\S]*<button id="jobs-delete-no"[^>]*>No<\/button>/);
+    expect(css).toMatch(/\.jobs-delete-confirm\.hidden/);
+  });
+
+  it("asks with the exact text through textContent and no blocking dialog", () => {
+    const show = fn("showJobsDeleteConfirm");
+    expect(show).toMatch(/\.textContent = `Delete "\$\{[^}]+\}" permanently\?`/);
+    expect(show).toContain('classList.remove("hidden")');
+    expect(jobsBlock()).not.toMatch(/\b(confirm|alert|prompt)\(/);
+    expect(jobsBlock()).not.toContain("innerHTML");
+  });
+
+  it("wires Delete job, Yes and No", () => {
+    expect(source).toMatch(/getElementById\("jobs-delete"\)\?\.addEventListener\("click", \(\) => \{[\s\S]{0,120}showJobsDeleteConfirm\(jobsSelectedSlug\)/);
+    expect(source).toMatch(/getElementById\("jobs-delete-yes"\)\?\.addEventListener\("click", \(\) => \{ void deleteJobFromConfirm\(\); \}\)/);
+    expect(source).toMatch(/getElementById\("jobs-delete-no"\)\?\.addEventListener\("click", \(\) => \{ hideJobsDeleteConfirm\(\); \}\)/);
+  });
+
+  it("opens the confirmation with the Delete key on the jobs list", () => {
+    expect(fn("onJobsListKeydown")).toMatch(/e\.key === "Delete"\) \{\s*e\.preventDefault\(\);\s*if \(jobsSelectedSlug\) showJobsDeleteConfirm\(jobsSelectedSlug\);/);
+  });
+
+  it("cancels the confirmation on Esc before the modal closes", () => {
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,400}jobs-delete-confirm"\)\?\.classList\.contains\("hidden"\)\) hideJobsDeleteConfirm\(\);[\s\S]{0,400}closeJobs\(\)/);
+    expect(fn("closeJobs")).toContain("hideJobsDeleteConfirm()");
+  });
+
+  it("deletes through jobs-delete, then fixes the order, selection, toast and lists", () => {
+    const del = fn("deleteJobFromConfirm");
+    expect(del).toContain('invoke("jobs-delete", slug)');
+    expect(del).toMatch(/catch \(error\) \{\s*jobsError\("jobs-delete", error\);/);
+    expect(del).toMatch(/saveJobsOrder\(jobsOrder\(\)\.filter\(s => s !== slug\)\)/);
+    expect(del).toMatch(/visible\[index \+ 1\] \?\? visible\[index - 1\] \?\? null/);
+    expect(del).toContain("showToast(`Deleted \"${title}\"`");
+    expect(del).toContain("await refreshJobs()");
+  });
+
+  it("hides a confirmation meant for another job when the selection changes", () => {
+    expect(fn("renderJobDetail")).toMatch(/jobsDeleteSlug !== view\.job\.slug\) hideJobsDeleteConfirm\(\)/);
+  });
+
+  it("handles jobs-delete in main through jobsHandler as a write", () => {
+    expect(mainHandler("jobs-delete")).toMatch(/\(_event, slug: unknown\) =>\s*jobsHandler\("jobs-delete", true, dir => deleteJob\(dir, slug\)\)/);
+  });
+
+  it("lists Del in the footer keyboard hints", () => {
+    const start = html.indexOf('<div class="jobs-footer">');
+    expect(html.slice(start, html.indexOf("</div>", start)).replace(/<[^>]+>/g, "")).toContain("Del delete");
   });
 });
 

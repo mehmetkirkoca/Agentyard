@@ -30,6 +30,7 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "get-usage-limits",
   "jobs-add-item",
   "jobs-create",
+  "jobs-delete",
   "jobs-link-session",
   "jobs-list",
   "jobs-open-file",
