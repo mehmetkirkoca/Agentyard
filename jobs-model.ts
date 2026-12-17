@@ -200,16 +200,20 @@ export function sessionUrgency(statuses: (SessionStatus | undefined)[]): number 
 
 function compareJobs(a: JobSortFields, b: JobSortFields, key: JobSortKey): number {
   if (key === "job") return a.title.localeCompare(b.title, "tr");
-  if (key === "priority") return (a.priority ? PRIORITY_RANK[a.priority] : 3) - (b.priority ? PRIORITY_RANK[b.priority] : 3);
+  if (key === "priority") return (a.priority ? PRIORITY_RANK[a.priority] : 3) - (b.priority ? PRIORITY_RANK[b.priority] : 3); // both set or both none here
   if (key === "progress") return a.pct - b.pct;
   return a.urgency - b.urgency;
 }
 
 // A sorted copy; the sort is stable, so ties keep the order they came in (the manual order).
+// Jobs without a priority stay last in both directions of a Priority sort.
 export function sortJobs<T extends JobSortFields>(items: T[], sort: JobSort | null): T[] {
   if (!sort) return [...items];
   const sign = sort.dir === "asc" ? 1 : -1;
-  return [...items].sort((a, b) => sign * compareJobs(a, b, sort.key));
+  return [...items].sort((a, b) => {
+    if (sort.key === "priority" && (a.priority === null) !== (b.priority === null)) return a.priority === null ? 1 : -1;
+    return sign * compareJobs(a, b, sort.key);
+  });
 }
 
 // A header click: ascending, then descending, then back to the manual order.

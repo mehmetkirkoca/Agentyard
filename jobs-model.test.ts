@@ -282,9 +282,14 @@ describe("job sorting", () => {
     expect(ids(sortJobs(rows, {key: "job", dir: "asc"}))).toEqual(["d", "b", "e", "a", "c"]);
     expect(ids(sortJobs(rows, {key: "job", dir: "desc"}))).toEqual(["c", "a", "e", "b", "d"]);
   });
-  it("sorts priority high first ascending, ties in manual order", () => {
+  it("sorts priority high first ascending, low first descending, ties in manual order", () => {
     expect(ids(sortJobs(rows, {key: "priority", dir: "asc"}))).toEqual(["c", "e", "d", "a", "b"]);
-    expect(ids(sortJobs(rows, {key: "priority", dir: "desc"}))).toEqual(["b", "a", "d", "c", "e"]);
+    expect(ids(sortJobs(rows, {key: "priority", dir: "desc"}))).toEqual(["a", "d", "c", "e", "b"]);
+  });
+  it("keeps jobs without a priority last in both directions", () => {
+    const some: Row[] = [row("n1", {}), row("h", {priority: "high"}), row("n2", {}), row("l", {priority: "low"})];
+    expect(ids(sortJobs(some, {key: "priority", dir: "asc"}))).toEqual(["h", "l", "n1", "n2"]);
+    expect(ids(sortJobs(some, {key: "priority", dir: "desc"}))).toEqual(["l", "h", "n1", "n2"]);
   });
   it("sorts progress low first ascending, ties in manual order", () => {
     expect(ids(sortJobs(rows, {key: "progress", dir: "asc"}))).toEqual(["e", "b", "a", "d", "c"]);
