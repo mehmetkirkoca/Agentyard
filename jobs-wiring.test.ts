@@ -26,8 +26,9 @@ describe("Jobs modal wiring", () => {
     "jobs-close", "jobs-filter-active", "jobs-filter-waiting", "jobs-filter-done", "jobs-filter-all",
     "jobs-view-list", "jobs-view-cards", "jobs-new", "jobs-item-add", "jobs-open-file", "jobs-section-open",
     "jobs-delete", "jobs-delete-yes", "jobs-delete-no", "jobs-filters-clear", "jobs-priority-filter", "jobs-status-filter",
+    "jobs-title-edit",
   ];
-  const inputs = ["jobs-new-title", "jobs-item-input", "jobs-search"];
+  const inputs = ["jobs-new-title", "jobs-item-input", "jobs-search", "jobs-title-input"];
   const selects = ["jobs-priority"];
 
   it("has every Jobs element id in index.html", () => {
@@ -499,7 +500,7 @@ describe("Jobs checklist item edit and delete wiring", () => {
   });
 
   it("Esc cancels an item edit or confirmation before the modal closes", () => {
-    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,700}if \(jobsItemEdit\) cancelJobsItemEdit\(\);\s*else if \(jobsItemConfirm\) hideJobsItemConfirm\(\);[\s\S]{0,600}closeJobs\(\)/);
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,700}if \(jobsItemEdit\) cancelJobsItemEdit\(\);\s*else if \(jobsItemConfirm\) hideJobsItemConfirm\(\);[\s\S]{0,900}closeJobs\(\)/);
   });
 
   it("handles both channels in main through jobsHandler as writes", () => {
@@ -656,6 +657,46 @@ describe("Jobs row numbers wiring", () => {
     expect(rule).toContain("font-variant-numeric: tabular-nums");
     expect(rule).toContain("color: var(--vsc-fg-muted)");
     expect(css).toMatch(/\.jobs-card-num \{[^}]*font-variant-numeric: tabular-nums/);
+  });
+});
+
+describe("Jobs title edit wiring", () => {
+  const fn = (name: string) => {
+    const block = jobsBlock();
+    const start = block.indexOf(`function ${name}(`);
+    return start < 0 ? "" : block.slice(start, block.indexOf("\n}\n", start));
+  };
+
+  it("has a pencil and a hidden inline input next to the detail title", () => {
+    const row = html.slice(html.indexOf('<div class="jobs-detail-title-row">'), html.indexOf('id="jobs-open-file"'));
+    expect(row).toMatch(/<input id="jobs-title-input" class="form-input jobs-title-input hidden" type="text"[^>]*maxlength="200"[^>]*aria-label="Job title">/);
+    expect(row).toMatch(/<button id="jobs-title-edit" class="jobs-title-edit" type="button" title="Rename \(F2\)" aria-label="Rename job">✎<\/button>/);
+    expect(css).toMatch(/\.jobs-detail-title-row:hover \.jobs-title-edit,\s*\.jobs-detail-title-row:focus-within \.jobs-title-edit \{[^}]*opacity: 1/);
+  });
+
+  it("starts from double-click, the pencil, or F2 on the jobs list", () => {
+    expect(source).toMatch(/getElementById\("jobs-detail-title"\)\?\.addEventListener\("dblclick", \(\) => \{ startJobsTitleEdit\(\); \}\)/);
+    expect(source).toMatch(/getElementById\("jobs-title-edit"\)\?\.addEventListener\("click", \(\) => \{ startJobsTitleEdit\(\); \}\)/);
+    expect(fn("onJobsListKeydown")).toMatch(/e\.key === "F2"\) \{\s*e\.preventDefault\(\);\s*startJobsTitleEdit\(\);/);
+    const start = fn("startJobsTitleEdit");
+    expect(start).toMatch(/input\.value = job\.title;/);
+    expect(start).toContain("input.select()");
+  });
+
+  it("saves on Enter through jobs-set-title, refusing via jobsError, and Esc cancels first", () => {
+    expect(source).toMatch(/getElementById\("jobs-title-input"\)\?\.addEventListener\("keydown", \(e\) => \{\s*if \(e\.key !== "Enter"\) return;\s*e\.preventDefault\(\);\s*void saveJobsTitleEdit\(\);/);
+    const save = fn("saveJobsTitleEdit");
+    expect(save).toMatch(/const value = input\.value\.trim\(\);/);
+    expect(save).toMatch(/if \(job && value === job\.title\) \{\s*cancelJobsTitleEdit\(\);/);
+    expect(save).toContain('invoke("jobs-set-title", slug, value)');
+    expect(save).toMatch(/catch \(error\) \{\s*jobsError\("jobs-set-title", error\);/);
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,900}else if \(jobsTitleEditSlug\) cancelJobsTitleEdit\(\);[\s\S]{0,800}closeJobs\(\)/);
+    expect(fn("closeJobs")).toContain("cancelJobsTitleEdit()");
+    expect(fn("renderJobDetail")).toMatch(/if \(jobsTitleEditSlug && jobsTitleEditSlug !== view\.job\.slug\) cancelJobsTitleEdit\(\);/);
+  });
+
+  it("handles jobs-set-title in main through jobsHandler as a write", () => {
+    expect(mainHandler("jobs-set-title")).toMatch(/\(_event, slug: unknown, title: unknown\) =>\s*jobsHandler\("jobs-set-title", true, dir => setJobTitle\(dir, slug, title\)\)/);
   });
 });
 

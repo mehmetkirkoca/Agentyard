@@ -6,6 +6,7 @@ import * as path from "path";
 import {
   addItem,
   assertEditedItemText,
+  assertEditedTitle,
   assertItemText,
   assertJobTitle,
   assertPriority,
@@ -19,6 +20,7 @@ import {
   setItemDone,
   setPriority,
   setSessions,
+  setTitle,
 } from "./jobs-model";
 import {writeAtomic} from "./learn-store";
 
@@ -186,6 +188,15 @@ export function deleteJob(dir: string, slug: unknown): void {
   } catch (err) {
     fail("delete", id, err);
   }
+}
+
+// The title lives in the file; the file name (the job id) stays, so links and the order keep working.
+export function setJobTitle(dir: string, slug: unknown, title: unknown): void {
+  const value = assertEditedTitle(title);
+  const file = jobFile(dir, slug);
+  const content = readFile(file, String(slug));
+  const next = setTitle(content, value);
+  if (next !== content) writeAtomic(file, next);
 }
 
 export function setJobPriority(dir: string, slug: unknown, priority: unknown): void {

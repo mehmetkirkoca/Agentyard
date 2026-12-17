@@ -37,6 +37,7 @@ export const INVOKE_CHANNELS: readonly string[] = [
   "jobs-open-file",
   "jobs-remove-item",
   "jobs-set-priority",
+  "jobs-set-title",
   "jobs-toggle-item",
   "jobs-unlink-session",
   "learn-assistant-context",

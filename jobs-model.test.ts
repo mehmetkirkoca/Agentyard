@@ -1,6 +1,6 @@
 import {SessionStatus} from "./types";
 import {
-  addItem, editItem, removeItem, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
+  addItem, editItem, removeItem, setTitle, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
   mergeOrder, moveInOrder, nextJobSort, parseJob, parseJobSort, sessionUrgency, setItemDone, setPriority, setSessions,
   sortJobs, JobItem, JobSortFields,
   jobFilterSummary, jobFiltersActive, jobMatchesFilters, jobSearchTerms, parseJobFilters, sessionChip, JobFilterFields,
@@ -469,5 +469,49 @@ describe("jobFilterSummary", () => {
     expect(jobFilterSummary("Status", ["Needs approval"])).toBe("Status: Needs approval");
     expect(jobFilterSummary("Status", ["Needs approval", "Running"])).toBe("Status: 2 selected");
     expect(jobFilterSummary("Status", ["Running", "Paused"], 10)).toBe("Status: 2 selected");
+  });
+});
+
+describe("setTitle", () => {
+  it("replaces the title line and a matching H1, keeping every other byte", () => {
+    const out = setTitle(SAMPLE, "HBY-347 Rounding fix");
+    expect(out).toBe(SAMPLE.replace("title: HBY-347 Payment bug", "title: HBY-347 Rounding fix").replace("# HBY-347 Payment bug", "# HBY-347 Rounding fix"));
+    expect(parseJob(out, "").title).toBe("HBY-347 Rounding fix");
+  });
+  it("leaves an H1 that differs from the old title, and only touches the first H1", () => {
+    const src = "---\ntitle: Old\n---\n# Something else\n# Old\n";
+    expect(setTitle(src, "New")).toBe("---\ntitle: New\n---\n# Something else\n# Old\n");
+    expect(setTitle("---\ntitle: Old\n---\n#   Old\n- [ ] a\n", "New")).toBe("---\ntitle: New\n---\n#   New\n- [ ] a\n");
+    expect(setTitle("---\ntitle: Old\n---\nbody\n", "New")).toBe("---\ntitle: New\n---\nbody\n");
+  });
+  it("inserts a title line when the frontmatter has none, or a frontmatter block when there is none", () => {
+    expect(setTitle("---\nsessions: []\n---\n# Old\n", "New")).toBe("---\ntitle: New\nsessions: []\n---\n# New\n");
+    expect(setTitle("# Old\n- [ ] a\n", "New")).toBe("---\ntitle: New\n---\n# New\n- [ ] a\n");
+    expect(setTitle("- [ ] a\n", "New")).toBe("---\ntitle: New\n---\n- [ ] a\n");
+  });
+  it("quotes values YAML would misread, and they round-trip through parseJob", () => {
+    for (const title of ["HBY-347: payment", "Fix #12", '"quoted" start', "'single", 'Say "hi"', "Ödeme hatası düzeltmesi"]) {
+      const out = setTitle("---\ntitle: Old\n---\n# Old\n", title);
+      expect(parseJob(out, "").title).toBe(title);
+      expect(out).toContain(`\n# ${title}\n`);
+    }
+    expect(setTitle("---\ntitle: Old\n---\n", "A: b")).toBe('---\ntitle: "A: b"\n---\n');
+    expect(setTitle("---\ntitle: Old\n---\n", "Plain")).toBe("---\ntitle: Plain\n---\n");
+  });
+  it("matches a quoted old title against the H1", () => {
+    expect(setTitle('---\ntitle: "A: b"\n---\n# A: b\n', "C")).toBe("---\ntitle: C\n---\n# C\n");
+  });
+  it("keeps CRLF and a leading BOM", () => {
+    expect(setTitle("---\r\ntitle: Old\r\n---\r\n# Old\r\n", "New")).toBe("---\r\ntitle: New\r\n---\r\n# New\r\n");
+    expect(setTitle("\uFEFF---\ntitle: Old\n---\n# Old\n", "New")).toBe("\uFEFF---\ntitle: New\n---\n# New\n");
+    expect(setTitle("\uFEFF# Old\r\n", "New")).toBe("\uFEFF---\r\ntitle: New\r\n---\r\n# New\r\n");
+  });
+  it("keeps $ patterns literally", () => {
+    expect(setTitle("---\ntitle: Old\n---\n# Old\n", "Cost $1 $& $$")).toBe("---\ntitle: Cost $1 $& $$\n---\n# Cost $1 $& $$\n");
+  });
+  it("refuses empty, multi-line and control-character titles", () => {
+    for (const bad of ["", "   ", "a\nb", "a\rb", "a\tb", "a\u0000b", "x".repeat(201)]) {
+      expect(() => setTitle(SAMPLE, bad)).toThrow(/Job title/);
+    }
   });
 });

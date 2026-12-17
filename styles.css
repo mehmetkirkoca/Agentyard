@@ -2355,6 +2355,9 @@ body {
   .jobs-sort-hint.hidden,
   .jobs-delete-confirm.hidden,
   .jobs-filters-clear.hidden,
+  .jobs-title-input.hidden,
+  .jobs-detail-title.hidden,
+  .jobs-title-edit.hidden,
   .jobs-filter-menu.hidden,
   .jobs-detail.hidden {
     display: none;
@@ -2835,6 +2838,33 @@ body {
     font-weight: 600;
     overflow-wrap: anywhere;
     color: var(--vsc-fg-strong);
+  }
+
+  .jobs-title-input {
+    @apply flex-1;
+    min-width: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .jobs-title-edit {
+    @apply flex-none;
+    padding: 0 4px;
+    font-size: 13px;
+    color: var(--vsc-fg-muted);
+    border-radius: 3px;
+    opacity: 0;
+  }
+
+  .jobs-detail-title-row:hover .jobs-title-edit,
+  .jobs-detail-title-row:focus-within .jobs-title-edit {
+    opacity: 1;
+  }
+
+  .jobs-title-edit:hover,
+  .jobs-title-edit:focus-visible {
+    color: var(--vsc-fg-strong);
+    outline: 1px solid var(--vsc-focus);
   }
 
   .jobs-progress-large .jobs-bar {

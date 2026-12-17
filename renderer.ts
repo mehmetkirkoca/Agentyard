@@ -1334,6 +1334,7 @@ window.addEventListener("keydown", (e) => {
     if (jobsFilterMenu) closeJobsFilterMenu(true);
     else if (jobsItemEdit) cancelJobsItemEdit();
     else if (jobsItemConfirm) hideJobsItemConfirm();
+    else if (jobsTitleEditSlug) cancelJobsTitleEdit();
     else if (!document.getElementById("jobs-delete-confirm")?.classList.contains("hidden")) hideJobsDeleteConfirm();
     else if (searchInput && document.activeElement === searchInput) {
       if (searchInput.value) clearJobsSearch();
@@ -2194,6 +2195,9 @@ let jobsPriorityWriting = false;
 let jobsPriorityRequested: {slug: string; priority: JobPriority | null} | null = null;
 let jobsDeleteSlug: string | null = null;
 let jobsDeleting = false;
+// The job whose title is being edited inline; the file name (slug) never changes with the title
+let jobsTitleEditSlug: string | null = null;
+let jobsTitleSaving = false;
 // The checklist item being edited inline or asked about, at most one at a time
 let jobsItemEdit: (JobsItemRef & {value: string; caret?: number}) | null = null;
 let jobsItemConfirm: JobsItemRef | null = null;
@@ -2751,6 +2755,7 @@ function renderJobDetail(view: JobRowView | undefined) {
   const pct = document.getElementById("jobs-detail-pct");
   if (pct) pct.textContent = `${view.pct}%`;
   if (jobsDeleteSlug !== null && jobsDeleteSlug !== view.job.slug) hideJobsDeleteConfirm();
+  if (jobsTitleEditSlug && jobsTitleEditSlug !== view.job.slug) cancelJobsTitleEdit();
   const priority = document.getElementById("jobs-priority") as HTMLSelectElement | null;
   // While a choice is being written, the selector keeps showing it instead of the older file value
   if (priority) priority.value = (jobsPriorityRequested?.slug === view.job.slug ? jobsPriorityRequested.priority : view.job.priority) ?? "";
@@ -2897,6 +2902,7 @@ function closeJobs(): void {
   hideJobsNewTitle();
   hideJobsDeleteConfirm();
   closeJobsFilterMenu(false);
+  cancelJobsTitleEdit();
   jobsItemEdit = null;
   jobsItemConfirm = null;
   jobsReturnFocus?.focus();
@@ -2997,6 +3003,62 @@ async function setJobsPriority(slug: string, priority: JobPriority | null): Prom
     jobsPriorityWriting = false;
   }
   // Also puts the selector back to the file's value after a failure
+  await refreshJobs();
+}
+
+const jobsTitleInput = () => document.getElementById("jobs-title-input") as HTMLInputElement | null;
+
+function showJobsTitleEditor(editing: boolean) {
+  jobsTitleInput()?.classList.toggle("hidden", !editing);
+  document.getElementById("jobs-detail-title")?.classList.toggle("hidden", editing);
+  document.getElementById("jobs-title-edit")?.classList.toggle("hidden", editing);
+}
+
+function startJobsTitleEdit() {
+  const job = jobsData.find(candidate => candidate.slug === jobsSelectedSlug);
+  const input = jobsTitleInput();
+  if (!job || !input || !isJobsOpen()) return;
+  jobsTitleEditSlug = job.slug;
+  input.value = job.title;
+  showJobsTitleEditor(true);
+  input.focus();
+  input.select();
+}
+
+function cancelJobsTitleEdit() {
+  if (!jobsTitleEditSlug) return;
+  const hadFocus = document.activeElement === jobsTitleInput();
+  jobsTitleEditSlug = null;
+  showJobsTitleEditor(false);
+  if (hadFocus && isJobsOpen()) document.getElementById("jobs-title-edit")?.focus();
+}
+
+async function saveJobsTitleEdit(): Promise<void> {
+  const slug = jobsTitleEditSlug;
+  const input = jobsTitleInput();
+  if (!slug || !input || jobsTitleSaving) return;
+  const value = input.value.trim();
+  const job = jobsData.find(candidate => candidate.slug === slug);
+  if (job && value === job.title) {
+    cancelJobsTitleEdit();
+    return;
+  }
+  jobsTitleSaving = true;
+  let saved = false;
+  try {
+    await window.agentyard.invoke("jobs-set-title", slug, value);
+    saved = true;
+  } catch (error) {
+    jobsError("jobs-set-title", error);
+  } finally {
+    jobsTitleSaving = false;
+  }
+  // A refused title keeps the editor open with the text, to fix or cancel
+  if (!saved) {
+    input.focus();
+    return;
+  }
+  if (jobsTitleEditSlug === slug) cancelJobsTitleEdit();
   await refreshJobs();
 }
 
@@ -3141,6 +3203,14 @@ document.addEventListener("mousedown", (e) => {
 });
 document.getElementById("jobs-filters-clear")?.addEventListener("click", () => { clearJobsFilters(); });
 jobsModal()?.addEventListener("keydown", onJobsModalKeydown);
+document.getElementById("jobs-detail-title")?.addEventListener("dblclick", () => { startJobsTitleEdit(); });
+document.getElementById("jobs-title-edit")?.addEventListener("click", () => { startJobsTitleEdit(); });
+// Esc is handled by the capture-phase shortcut handler
+document.getElementById("jobs-title-input")?.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  void saveJobsTitleEdit();
+});
 document.getElementById("jobs-delete")?.addEventListener("click", () => {
   if (jobsSelectedSlug) showJobsDeleteConfirm(jobsSelectedSlug);
 });
@@ -3287,6 +3357,9 @@ function onJobsListKeydown(e: KeyboardEvent) {
   } else if (e.key === "Delete") {
     e.preventDefault();
     if (jobsSelectedSlug) showJobsDeleteConfirm(jobsSelectedSlug);
+  } else if (e.key === "F2") {
+    e.preventDefault();
+    startJobsTitleEdit();
   }
 }
 

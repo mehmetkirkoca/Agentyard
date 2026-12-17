@@ -292,7 +292,9 @@
             <div class="jobs-detail-head">
               <span class="jobs-section-label">Selected job</span>
               <div class="jobs-detail-title-row">
-                <h3 id="jobs-detail-title" class="jobs-detail-title"></h3>
+                <h3 id="jobs-detail-title" class="jobs-detail-title" title="Double-click to rename"></h3>
+                <input id="jobs-title-input" class="form-input jobs-title-input hidden" type="text" spellcheck="false" autocomplete="off" maxlength="200" aria-label="Job title">
+                <button id="jobs-title-edit" class="jobs-title-edit" type="button" title="Rename (F2)" aria-label="Rename job">✎</button>
                 <button id="jobs-open-file" class="learn-small-btn" title="Open the job file in the editor">Open file</button>
                 <button id="jobs-delete" class="learn-small-btn jobs-delete-btn" title="Delete this job permanently (Del)">Delete job</button>
               </div>

@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
-  addJobItem, createJob, deleteJob, editJobItem, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, removeJobItem, setJobPriority, toggleJobItem, unlinkSession,
+  addJobItem, createJob, deleteJob, editJobItem, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, removeJobItem, setJobPriority, setJobTitle, toggleJobItem, unlinkSession,
 } from "./jobs-store";
 import {jobsDir} from "./claude-paths";
 
@@ -340,5 +340,38 @@ describe("editJobItem and removeJobItem", () => {
     }
     expect(() => removeJobItem(dir, "missing", 4, "First")).toThrow(/Could not read "missing"/);
     expect(read("t")).toBe(src);
+  });
+});
+
+describe("setJobTitle", () => {
+  it("renames the job in the file only: same file name, sessions kept", () => {
+    const job = createJob(dir, "Ödeme hatası", "2026-12-17");
+    linkSession(dir, job.slug, "s1");
+    setJobTitle(dir, job.slug, "  Ödeme: yuvarlama  ");
+    expect(fs.readdirSync(dir)).toEqual([`${job.slug}.md`]);
+    const [listed] = listJobs(dir);
+    expect(listed.title).toBe("Ödeme: yuvarlama");
+    expect(listed.sessions).toEqual(["s1"]);
+    expect(read(job.slug)).toContain('title: "Ödeme: yuvarlama"');
+    expect(read(job.slug)).toContain("# Ödeme: yuvarlama");
+  });
+
+  it("re-reads the file so an outside edit is kept", () => {
+    const job = createJob(dir, "Old", "2026-12-17");
+    fs.appendFileSync(path.join(dir, `${job.slug}.md`), "- [ ] Outside\n");
+    setJobTitle(dir, job.slug, "New");
+    expect(read(job.slug)).toContain("- [ ] Outside");
+    expect(listJobs(dir)[0].title).toBe("New");
+  });
+
+  it("rejects bad titles and ids without writing", () => {
+    const job = createJob(dir, "Old", "2026-12-17");
+    const before = read(job.slug);
+    for (const bad of ["", "   ", "a\nb", "a\tb", "x".repeat(201), 5, null]) {
+      expect(() => setJobTitle(dir, job.slug, bad)).toThrow(/Job title/);
+    }
+    for (const bad of ["../x", ".hidden", "a/b", "", 5]) expect(() => setJobTitle(dir, bad, "New")).toThrow();
+    expect(() => setJobTitle(dir, "missing", "New")).toThrow(/Could not read "missing"/);
+    expect(read(job.slug)).toBe(before);
   });
 });

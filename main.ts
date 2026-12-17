@@ -36,7 +36,7 @@ import {deleteCentralSkill, listCentralSkills, saveCentralSkill, toggleProjectSk
 import {createConcept, deleteConcept, ensureLearnDir, INSTRUCTIONS_FILE, learnSignature, listLearn, readLearnFile, saveLearnFile} from "./learn-store";
 import {ASSISTANT_INSTRUCTIONS, assistantShellArgs, buildAssistantCommand, buildContextMessage, LearnContext, localDateStamp, ptySize, resolveLearnContext, toSingleLine} from "./learn-assistant";
 import {JOBS_SKILL, linkSessionToJob} from "./jobs-link";
-import {addJobItem, createJob, deleteJob, editJobItem, ensureJobsDir, jobsSignature, listJobs, removeJobItem, setJobPriority, toggleJobItem, unlinkSession} from "./jobs-store";
+import {addJobItem, createJob, deleteJob, editJobItem, ensureJobsDir, jobsSignature, listJobs, removeJobItem, setJobPriority, setJobTitle, toggleJobItem, unlinkSession} from "./jobs-store";
 import {isTerminalReportOnly, nextStatus, parseHookEvents, statusOnAppQuit, statusOnUserInput, statusOnView} from "./session-status";
 import {BRACKETED_PASTE_MODE_ENABLE, isTerminalReady} from "./terminal-utils";
 import {hasMcpListResult, mcpAddJsonCommand, mcpGetCommand, mcpRemoveCommand, parseMcpListOutput} from "./mcp-utils";
@@ -2293,6 +2293,9 @@ trustedIpc.handle("jobs-remove-item", (_event, slug: unknown, line: unknown, tex
 
 trustedIpc.handle("jobs-delete", (_event, slug: unknown) =>
   jobsHandler("jobs-delete", true, dir => deleteJob(dir, slug)));
+
+trustedIpc.handle("jobs-set-title", (_event, slug: unknown, title: unknown) =>
+  jobsHandler("jobs-set-title", true, dir => setJobTitle(dir, slug, title)));
 
 trustedIpc.handle("jobs-set-priority", (_event, slug: unknown, priority: unknown) =>
   jobsHandler("jobs-set-priority", true, dir => setJobPriority(dir, slug, priority)));

@@ -205,6 +205,47 @@ export function setPriority(content: string, priority: JobPriority | null): stri
   return lines.filter((_, i) => !drop.has(i)).join(eol);
 }
 
+// A title YAML would misread (":", "#", a leading quote, edge spaces) gets one pair of double quotes,
+// the one pair parseJob's unquote drops again; anything inside is kept as is.
+function yamlTitle(title: string): string {
+  return /[:#]|^["']|^\s|\s$/.test(title) ? `"${title}"` : title;
+}
+
+// Sets the frontmatter title (inserting the line, or a frontmatter block after any BOM, when missing)
+// and the first H1 when it read the old title. Every other byte stays as it is.
+export function setTitle(content: string, title: string): string {
+  const next = assertEditedTitle(title);
+  const eol = eolOf(content);
+  const lines = splitLines(content);
+  // Without the BOM, so a BOM-led "# Title" first line still counts as the old title
+  const oldTitle = parseJob(content.replace(/^\uFEFF/, ""), "").title;
+  const line = `title: ${yamlTitle(next)}`;
+  let fmEnd = frontmatterEnd(lines);
+  let bom = "";
+  if (fmEnd < 0) {
+    if (lines[0]?.startsWith("\uFEFF")) {
+      bom = "\uFEFF";
+      lines[0] = lines[0].slice(1);
+    }
+    lines.unshift("---", line, "---");
+    fmEnd = 2;
+  } else {
+    const at = lines.slice(1, fmEnd).findIndex(l => /^title\s*:/.test(l));
+    if (at >= 0) lines[at + 1] = line;
+    else {
+      lines.splice(1, 0, line);
+      fmEnd++;
+    }
+  }
+  for (let i = fmEnd + 1; i < lines.length; i++) {
+    const m = /^(#\s+)(.+)$/.exec(lines[i]);
+    if (!m) continue;
+    if (m[2].trim() === oldTitle) lines[i] = m[1] + next;
+    break;
+  }
+  return bom + lines.join(eol);
+}
+
 export function jobTemplate(title: string, created: string): string {
   return ["---", `title: ${title}`, `created: ${created}`, "sessions: []", "---", `# ${title}`, "", "## Notes", ""].join("\n");
 }
@@ -376,6 +417,13 @@ export const assertItemText = (v: unknown): string => assertLine(v, "Item text",
 export function assertEditedItemText(v: unknown): string {
   const s = assertItemText(v);
   if (/[\u0000-\u001f\u007f]/.test(s)) throw new Error("Item text must not contain control characters");
+  return s;
+}
+
+// A title typed in the editor: the create-time rules plus no control characters (tabs included).
+export function assertEditedTitle(v: unknown): string {
+  const s = assertJobTitle(v);
+  if (/[\u0000-\u001f\u007f]/.test(s)) throw new Error("Job title must not contain control characters");
   return s;
 }
 

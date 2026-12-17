@@ -1427,6 +1427,42 @@ async function checkJobs(cdp, results, home, created) {
   await press("Escape", "Escape", 27);
   await settle(async () => await cdp.evaluate(`${byId("jobs-new-title")}.classList.contains("hidden")`), "the title input closed");
 
+  // ---- Rename: F2 on the list + Esc cancels; an empty title is refused; Enter saves to the same file
+  const titleInput = byId("jobs-title-input");
+  const titleEditing = () => cdp.evaluate(`!${titleInput}.classList.contains("hidden") && document.activeElement === ${titleInput}`);
+  const handBefore = readJob(handSlug);
+  await click(modalRow(handSlug), "the hand-made job row");
+  await settle(async () => await text(byId("jobs-detail-title")) === handTitle && await cdp.evaluate(`document.activeElement === ${modalRow(handSlug)}`), "the hand-made job selected");
+  await press("F2", "F2", 113);
+  const f2Title = await settle(async () => await titleEditing() && await cdp.evaluate(`${titleInput}.value`) === handTitle
+    && await cdp.evaluate(`${titleInput}.selectionStart === 0 && ${titleInput}.selectionEnd === ${titleInput}.value.length`), "the title editor from F2");
+  await press("Escape", "Escape", 27);
+  const titleCancelled = await settle(async () => await cdp.evaluate(`${titleInput}.classList.contains("hidden")`) && await isOpen()
+    && await text(byId("jobs-detail-title")) === handTitle, "the title edit cancelled");
+  results.check("F2 on the list opens the title editor with the text selected; Esc cancels it and keeps the modal open",
+    !!f2Title && !!titleCancelled && readJob(handSlug) === handBefore);
+  await click(byId("jobs-title-edit"), "the rename pencil");
+  await settle(() => titleEditing(), "the title editor from the pencil");
+  const toastsBeforeEmpty = (await toasts()).length;
+  await cdp.send("Input.insertText", {text: "   "});
+  await press("Enter", "Enter", 13);
+  const refused = await settle(async () => (await toasts()).slice(toastsBeforeEmpty).some(t => t.kind.includes("toast-error") && t.text.includes("jobs-set-title failed")), "the refused empty title");
+  results.check("an empty title is refused with an error toast, the editor stays open and the file is unchanged",
+    !!refused && await titleEditing() && readJob(handSlug) === handBefore, (await toasts()).slice(toastsBeforeEmpty));
+  // That error was the expected one: drop it so the no-error-toast check below stays meaningful
+  await cdp.evaluate(`window.__smokeJobsToasts = window.__smokeJobsToasts.filter(t => !t.text.includes("jobs-set-title failed"))`);
+  const renamed = "HBY-347: renamed #2";
+  await cdp.evaluate(`${titleInput}.select()`);
+  await cdp.send("Input.insertText", {text: renamed});
+  await press("Enter", "Enter", 13);
+  const renameSaved = await settle(async () => await text(`${modalRow(handSlug)}?.querySelector(".jobs-name")`) === renamed
+    && await cdp.evaluate(`!!${sidebarRow(renamed)}`) && await text(byId("jobs-detail-title")) === renamed, "the new title in the list, the detail and the sidebar");
+  const renamedFile = readJob(handSlug) ?? "";
+  results.check("Enter saves: the row, the detail and the sidebar show the new title; the same file holds it (quoted) and its H1",
+    !!renameSaved && renamedFile.includes(`title: "${renamed}"`) && renamedFile.includes(`# ${renamed}\n`)
+    && renamedFile.includes(handBefore.slice(handBefore.indexOf("\n"))) && fs.existsSync(path.join(jobsDir, `${handSlug}.md`)),
+  {file: renamedFile, files: fs.readdirSync(jobsDir)});
+
   // ---- Delete: Delete key + Esc and the button + No keep the job; Yes removes the file, the row, the order entry
   const delSlug = "ikinci-is";
   const delTitle = "İkinci iş";
