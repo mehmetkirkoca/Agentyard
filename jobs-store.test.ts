@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
-  addJobItem, createJob, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, toggleJobItem, unlinkSession,
+  addJobItem, createJob, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, setJobPriority, toggleJobItem, unlinkSession,
 } from "./jobs-store";
 import {jobsDir} from "./claude-paths";
 
@@ -215,5 +215,46 @@ describe("jobsSignature", () => {
     const before = jobsSignature(dir);
     addJobItem(dir, slug, "More");
     expect(jobsSignature(dir)).not.toBe(before);
+  });
+});
+
+describe("setJobPriority", () => {
+  it("writes, replaces and removes the priority, and listJobs carries it", () => {
+    const job = createJob(dir, "Prio", "2026-12-16");
+    expect(listJobs(dir)[0].priority).toBeNull();
+    setJobPriority(dir, job.slug, "high");
+    expect(read(job.slug)).toMatch(/^priority: high$/m);
+    expect(listJobs(dir)[0].priority).toBe("high");
+    setJobPriority(dir, job.slug, "low");
+    expect(read(job.slug).match(/^priority:/gm)).toHaveLength(1);
+    expect(listJobs(dir)[0].priority).toBe("low");
+    setJobPriority(dir, job.slug, null);
+    expect(read(job.slug)).not.toMatch(/priority/);
+    expect(listJobs(dir)[0].priority).toBeNull();
+  });
+
+  it("re-reads the file, so an outside edit is kept", () => {
+    const job = createJob(dir, "Prio", "2026-12-16");
+    fs.appendFileSync(path.join(dir, `${job.slug}.md`), "- [ ] Outside item\n");
+    setJobPriority(dir, job.slug, "medium");
+    expect(read(job.slug)).toContain("- [ ] Outside item");
+    expect(read(job.slug)).toMatch(/^priority: medium$/m);
+  });
+
+  it("rejects a bad value without touching the file", () => {
+    const job = createJob(dir, "Prio", "2026-12-16");
+    const before = read(job.slug);
+    for (const bad of ["HIGH", "urgent", "", undefined, 1, {}, "high\n"]) {
+      expect(() => setJobPriority(dir, job.slug, bad)).toThrow(/Priority/);
+    }
+    expect(read(job.slug)).toBe(before);
+  });
+
+  it("rejects bad ids and fails readably for a missing job", () => {
+    for (const bad of ["../x", ".hidden", "a/b", "a\\b", "", "a\u0000b", "x".repeat(121), 5]) {
+      expect(() => setJobPriority(dir, bad, "high")).toThrow();
+    }
+    expect(() => setJobPriority(dir, "missing", "high")).toThrow(/Could not read "missing"/);
+    expect(fs.existsSync(path.join(dir, "missing.md"))).toBe(false);
   });
 });

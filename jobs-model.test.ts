@@ -1,7 +1,7 @@
 import {SessionStatus} from "./types";
 import {
   addItem, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
-  mergeOrder, moveInOrder, parseJob, setItemDone, setSessions, JobItem,
+  mergeOrder, moveInOrder, parseJob, setItemDone, setPriority, setSessions, JobItem,
 } from "./jobs-model";
 
 const SAMPLE = [
@@ -40,7 +40,7 @@ describe("parseJob", () => {
     expect(job.items.map(i => [i.text, i.done])).toEqual([["a", true], ["b", false]]);
     expect(parseJob("---\nsessions: garbage\n---\n", "fb").sessions).toEqual([]);
     expect(() => parseJob("", "fb")).not.toThrow();
-    expect(parseJob("", "fb")).toEqual({title: "fb", sessions: [], items: [], notes: ""});
+    expect(parseJob("", "fb")).toEqual({title: "fb", sessions: [], items: [], notes: "", priority: null});
   });
 });
 
@@ -142,7 +142,7 @@ describe("jobTemplate", () => {
   it("parses back", () => {
     const t = jobTemplate("X", "2026-12-16");
     const job = parseJob(t, "fb");
-    expect(job).toEqual({title: "X", created: "2026-12-16", sessions: [], items: [], notes: ""});
+    expect(job).toEqual({title: "X", created: "2026-12-16", sessions: [], items: [], notes: "", priority: null});
     expect(t).toContain("## Notes");
   });
 });
@@ -208,3 +208,57 @@ describe("parseJob notes", () => {
     expect(parseJob(content, "x").notes).toBe("kept");
   });
 });
+
+describe("parseJob priority", () => {
+  const withPriority = (value: string) => `---\ntitle: X\npriority: ${value}\n---\n# X\n`;
+  it("reads high, medium and low", () => {
+    expect(parseJob(withPriority("high"), "fb").priority).toBe("high");
+    expect(parseJob(withPriority("medium"), "fb").priority).toBe("medium");
+    expect(parseJob(withPriority("low"), "fb").priority).toBe("low");
+  });
+  it("ignores case and one pair of quotes", () => {
+    expect(parseJob(withPriority("HIGH"), "fb").priority).toBe("high");
+    expect(parseJob(withPriority("Medium"), "fb").priority).toBe("medium");
+    expect(parseJob(withPriority('"low"'), "fb").priority).toBe("low");
+    expect(parseJob(withPriority("'High'"), "fb").priority).toBe("high");
+  });
+  it("is null when absent, empty or unknown", () => {
+    expect(parseJob(SAMPLE, "fb").priority).toBeNull();
+    expect(parseJob(withPriority(""), "fb").priority).toBeNull();
+    expect(parseJob(withPriority("urgent"), "fb").priority).toBeNull();
+    expect(parseJob(withPriority("high!"), "fb").priority).toBeNull();
+    expect(parseJob("# X\npriority: high\n", "fb").priority).toBeNull();
+  });
+});
+
+describe("setPriority", () => {
+  it("inserts the line before the closing --- and keeps the rest byte-identical", () => {
+    const out = setPriority(SAMPLE, "high");
+    expect(out).toBe(SAMPLE.replace("sessions: [3f2a, 9c1b]\n---", "sessions: [3f2a, 9c1b]\npriority: high\n---"));
+    expect(parseJob(out, "").priority).toBe("high");
+  });
+  it("replaces an existing line, whatever its case or quotes", () => {
+    const src = "---\ntitle: X\npriority: \"HIGH\"\nsessions: []\n---\n# X\n";
+    expect(setPriority(src, "low")).toBe("---\ntitle: X\npriority: low\nsessions: []\n---\n# X\n");
+  });
+  it("removes the line for null and leaves a file without one unchanged", () => {
+    const src = "---\ntitle: X\npriority: medium\n---\n# X\n";
+    expect(setPriority(src, null)).toBe("---\ntitle: X\n---\n# X\n");
+    expect(setPriority(SAMPLE, null)).toBe(SAMPLE);
+    expect(setPriority("# X\n", null)).toBe("# X\n");
+  });
+  it("adds frontmatter when there is none", () => {
+    const out = setPriority("# X\n- [ ] a\n", "medium");
+    expect(out).toBe("---\npriority: medium\n---\n# X\n- [ ] a\n");
+    expect(parseJob(out, "").priority).toBe("medium");
+  });
+  it("keeps CRLF line endings", () => {
+    const src = "---\r\ntitle: X\r\n---\r\n# X\r\n";
+    const out = setPriority(src, "high");
+    expect(out).toBe("---\r\ntitle: X\r\npriority: high\r\n---\r\n# X\r\n");
+    expect(setPriority(out, "low")).toBe("---\r\ntitle: X\r\npriority: low\r\n---\r\n# X\r\n");
+    expect(setPriority(out, null)).toBe(src);
+    expect(setPriority("# X\r\n", "low")).toBe("---\r\npriority: low\r\n---\r\n# X\r\n");
+  });
+});
+

@@ -9,6 +9,7 @@ import {LEARN_STATUSES, LearnStatus, parseConcept, setConceptStatus, STATUS_LABE
 // Types only: erased by esbuild, so none of learn-store's fs code reaches the renderer bundle
 import type {LearnSaveResult, LearnTopic} from "./learn-store";
 import {jobLabel, jobProgress, mergeOrder, moveInOrder} from "./jobs-model";
+import type {JobPriority} from "./jobs-model";
 import type {JobSummary} from "./jobs-store";
 import {learnPreviewMode, renderLearnMarkdown} from "./learn-preview";
 import {fileKey, mergeFiles, rankFiles} from "./fuzzy-match";
@@ -2168,6 +2169,7 @@ let jobsOpening = false;
 let jobsPendingSlug: string | undefined;
 let jobsCreating = false;
 let jobsItemBusy = false;
+let jobsPriorityBusy = false;
 let jobsRefreshSeq = 0;
 let jobsReturnFocus: HTMLElement | null = null;
 
@@ -2236,6 +2238,20 @@ function jobsEl<K extends keyof HTMLElementTagNameMap>(tag: K, className: string
   return el;
 }
 
+const JOB_PRIORITY_TEXT: Record<JobPriority, string> = {high: "High", medium: "Medium", low: "Low"};
+
+// Empty (but present, so the list column keeps its place) when the job has no priority; compact
+// shows the first letter with the full word as the tooltip.
+function jobPriorityBadge(priority: JobPriority | null, compact = false): HTMLElement {
+  const badge = jobsEl("span", compact ? "jobs-priority jobs-priority-compact" : "jobs-priority");
+  if (!priority) return badge;
+  const text = JOB_PRIORITY_TEXT[priority];
+  badge.classList.add(`jobs-priority-${priority}`);
+  badge.textContent = compact ? text.charAt(0) : text;
+  badge.title = `${text} priority`;
+  return badge;
+}
+
 function jobTagClass(label: string): string {
   return `jobs-tag jobs-tag-${label.toLowerCase().replace(/\s+/g, "-")}`;
 }
@@ -2279,7 +2295,10 @@ function buildJobRow(view: JobRowView): HTMLElement {
   const dots = jobsEl("span", "jobs-row-dots");
   dots.append(...view.job.sessions.map(jobSessionDot));
 
-  row.append(name, progress, jobsEl("span", "jobs-next", view.next), dots);
+  const priority = jobsEl("span", "jobs-row-priority");
+  priority.append(jobPriorityBadge(view.job.priority));
+
+  row.append(name, priority, progress, jobsEl("span", "jobs-next", view.next), dots);
   row.addEventListener("click", () => selectJob(view.job.slug));
   attachJobDrag(row, view.job.slug);
   return row;
@@ -2295,7 +2314,7 @@ function buildJobCard(view: JobRowView): HTMLElement {
   card.setAttribute("aria-pressed", String(view.job.slug === jobsSelectedSlug));
 
   const head = jobsEl("span", "jobs-card-head");
-  head.append(jobsEl("span", "jobs-name", view.job.title), jobsEl("span", jobTagClass(view.label), view.label));
+  head.append(jobsEl("span", "jobs-name", view.job.title), jobPriorityBadge(view.job.priority), jobsEl("span", jobTagClass(view.label), view.label));
 
   const progress = jobsEl("span", "jobs-progress");
   progress.append(jobBar(view), jobsEl("span", "jobs-pct", `${view.pct}%`));
@@ -2358,6 +2377,11 @@ function renderJobDetail(view: JobRowView | undefined) {
   }
   const pct = document.getElementById("jobs-detail-pct");
   if (pct) pct.textContent = `${view.pct}%`;
+  const priority = document.getElementById("jobs-priority") as HTMLSelectElement | null;
+  if (priority) {
+    priority.value = view.job.priority ?? "";
+    priority.disabled = jobsPriorityBusy;
+  }
   const label = document.getElementById("jobs-checklist-label");
   if (label) label.textContent = `Checklist · ${view.done} / ${view.total} items`;
 
@@ -2419,7 +2443,7 @@ function renderJobs() {
     list.classList.toggle("jobs-list-rows", jobsView === "list");
     if (jobsView === "list" && visible.length > 0) {
       const head = jobsEl("div", "jobs-row jobs-row-head");
-      head.append(jobsEl("span", "", "Job"), jobsEl("span", "", "Progress"), jobsEl("span", "", "Next item"), jobsEl("span", "jobs-row-dots", "Sessions"));
+      head.append(jobsEl("span", "", "Job"), jobsEl("span", "", "Priority"), jobsEl("span", "", "Progress"), jobsEl("span", "", "Next item"), jobsEl("span", "jobs-row-dots", "Sessions"));
       list.replaceChildren(head, ...visible.map(buildJobRow));
     } else {
       list.replaceChildren(...visible.map(buildJobCard));
@@ -2562,6 +2586,20 @@ async function toggleJobsItem(slug: string, text: string, done: boolean, line: n
   if (reload) showToast("The job file changed; reloaded", "warning");
 }
 
+async function setJobsPriority(slug: string, priority: JobPriority | null): Promise<void> {
+  if (jobsPriorityBusy) return;
+  jobsPriorityBusy = true;
+  try {
+    await window.agentyard.invoke("jobs-set-priority", slug, priority);
+  } catch (error) {
+    jobsError("jobs-set-priority", error);
+  } finally {
+    jobsPriorityBusy = false;
+  }
+  // Also puts the selector back to the file's value after a failure
+  await refreshJobs();
+}
+
 async function addJobsItemFromInput(): Promise<void> {
   const input = jobsItemInput();
   const text = input?.value.trim() ?? "";
@@ -2606,6 +2644,11 @@ document.getElementById("jobs-item-input")?.addEventListener("keydown", (e) => {
   void addJobsItemFromInput();
 });
 document.getElementById("jobs-item-add")?.addEventListener("click", () => { void addJobsItemFromInput(); });
+document.getElementById("jobs-priority")?.addEventListener("change", (e) => {
+  const value = (e.currentTarget as HTMLSelectElement).value;
+  if (!jobsSelectedSlug) return;
+  void setJobsPriority(jobsSelectedSlug, value === "high" || value === "medium" || value === "low" ? value : null);
+});
 document.getElementById("jobs-open-file")?.addEventListener("click", async () => {
   if (!jobsSelectedSlug) return;
   try {
@@ -2780,7 +2823,9 @@ function renderSidebarJobs(): void {
     const pct = document.createElement("span");
     pct.className = "sidebar-job-pct";
     pct.textContent = `${jobProgress(job.items).pct}%`;
-    row.append(label, pct);
+    row.append(label);
+    if (job.priority) row.append(jobPriorityBadge(job.priority, true));
+    row.append(pct);
 
     if (sessionId) {
       const linked = job.sessions.includes(sessionId);

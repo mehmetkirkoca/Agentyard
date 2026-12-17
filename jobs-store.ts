@@ -7,12 +7,14 @@ import {
   addItem,
   assertItemText,
   assertJobTitle,
+  assertPriority,
   assertToggleText,
   jobSlug,
   jobTemplate,
   ParsedJob,
   parseJob,
   setItemDone,
+  setPriority,
   setSessions,
 } from "./jobs-model";
 import {writeAtomic} from "./learn-store";
@@ -135,6 +137,14 @@ export function addJobItem(dir: string, slug: unknown, text: unknown): void {
   const itemText = assertItemText(text);
   const file = jobFile(dir, slug);
   writeAtomic(file, addItem(readFile(file, String(slug)), itemText));
+}
+
+export function setJobPriority(dir: string, slug: unknown, priority: unknown): void {
+  const value = assertPriority(priority);
+  const file = jobFile(dir, slug);
+  const content = readFile(file, String(slug));
+  const next = setPriority(content, value);
+  if (next !== content) writeAtomic(file, next);
 }
 
 // A session belongs to at most one job: linking removes it from every other job first.

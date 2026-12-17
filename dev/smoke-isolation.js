@@ -1188,6 +1188,26 @@ async function checkJobs(cdp, results, home, created) {
   const list = await settle(async () => await cdp.evaluate(`localStorage.getItem("jobsView")`) === "list" && (await rowSlugs("#jobs-list .jobs-row[data-slug]")).length === 2, "the List view");
   results.check("List switches back and saves jobsView", !!list, {jobsView: await cdp.evaluate(`localStorage.getItem("jobsView")`)});
 
+  // ---- Priority from the detail selector: the keyboard picks High, the file gets priority: high, the row a badge
+  const prioritySelect = byId("jobs-priority");
+  const priorityLine = (s) => /^priority: (.*)$/m.exec(readJob(s) ?? "")?.[1] ?? null;
+  await click(modalRow(slug), "the first job's row");
+  await settle(async () => await text(byId("jobs-detail-title")) === title, "the first job in the detail pane");
+  await cdp.evaluate(`${prioritySelect}.focus()`);
+  await press("ArrowDown", "ArrowDown", 40); // None → High
+  const prioritised = await settle(async () => priorityLine(slug) === "high"
+    && await text(`${modalRow(slug)}?.querySelector(".jobs-priority-high")`) === "High"
+    && await cdp.evaluate(`${prioritySelect}.value`) === "high", "priority: high on disk and the High badge");
+  results.check("the detail priority selector writes priority: high and the row shows a High badge", !!prioritised,
+    {line: priorityLine(slug), select: await cdp.evaluate(`${prioritySelect}.value`), badge: await text(`${modalRow(slug)}?.querySelector(".jobs-priority")`)});
+  results.check("the sidebar row shows the compact H badge", await text(`${sidebarRow(title)}?.querySelector(".jobs-priority-high")`) === "H");
+  fs.writeFileSync(path.join(jobsDir, `${slug}.md`), readJob(slug).replace(/^priority: high$/m, "priority: Low"));
+  const outsidePriority = await settle(async () => await cdp.evaluate(`${prioritySelect}.value`) === "low"
+    && await text(`${modalRow(slug)}?.querySelector(".jobs-priority-low")`) === "Low", "the outside priority edit in the selector");
+  results.check("an outside priority edit (Low) reaches the selector and the badge", !!outsidePriority, {select: await cdp.evaluate(`${prioritySelect}.value`)});
+  fs.writeFileSync(path.join(jobsDir, `${slug}.md`), readJob(slug).replace(/^priority: Low$/m, "priority: high"));
+  await settle(async () => await cdp.evaluate(`${prioritySelect}.value`) === "high", "priority back to high");
+
   // ---- A hand-made file whose name is not a slug is listed; ticking the second of two equal items flips that line
   const handSlug = "HBY-347";
   const handTitle = "HBY-347 hand-made";

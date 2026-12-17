@@ -27,9 +27,10 @@ describe("Jobs modal wiring", () => {
     "jobs-view-list", "jobs-view-cards", "jobs-new", "jobs-item-add", "jobs-open-file", "jobs-section-open",
   ];
   const inputs = ["jobs-new-title", "jobs-item-input"];
+  const selects = ["jobs-priority"];
 
   it("has every Jobs element id in index.html", () => {
-    for (const id of [...buttons, ...inputs, "jobs-modal", "jobs-list", "jobs-detail", "jobs-empty"]) {
+    for (const id of [...buttons, ...inputs, ...selects, "jobs-modal", "jobs-list", "jobs-detail", "jobs-empty"]) {
       expect(html).toContain(`id="${id}"`);
     }
   });
@@ -44,7 +45,7 @@ describe("Jobs modal wiring", () => {
 
   it("finds no Jobs button or input without a wiring assertion", () => {
     const found = [...html.matchAll(/<(?:button|input|select|textarea)\b[^>]*\bid="(jobs-[a-z-]+)"/g)].map(m => m[1]);
-    expect(found.sort()).toEqual([...buttons, ...inputs].sort());
+    expect(found.sort()).toEqual([...buttons, ...inputs, ...selects].sort());
   });
 
   it.each(buttons)("renderer.ts attaches a click listener to #%s", (id) => {
@@ -235,6 +236,59 @@ describe("Jobs modal wiring", () => {
   it("styles the list row with 6px vertical padding and a 4px bar", () => {
     expect(css).toMatch(/\.jobs-row \{[^}]*padding: 6px/);
     expect(css).toMatch(/\.jobs-row \.jobs-bar \{[^}]*height: 4px/);
+  });
+});
+
+describe("Jobs priority wiring", () => {
+  it("has a priority <select> in the detail pane with None / High / Medium / Low", () => {
+    const start = html.indexOf('id="jobs-detail"');
+    const select = /<select\b[^>]*\bid="jobs-priority"[^>]*>([\s\S]*?)<\/select>/.exec(html);
+    expect(select).not.toBeNull();
+    expect(html.indexOf('id="jobs-priority"')).toBeGreaterThan(start);
+    expect(select![0]).toMatch(/aria-label="Priority"/);
+    const options = [...select![1].matchAll(/<option value="([a-z]*)">([^<]+)<\/option>/g)].map(m => [m[1], m[2]]);
+    expect(options).toEqual([["", "None"], ["high", "High"], ["medium", "Medium"], ["low", "Low"]]);
+  });
+
+  it("writes the choice through jobs-set-priority, reports errors and refreshes", () => {
+    const block = jobsBlock();
+    expect(block).toContain('getElementById("jobs-priority")?.addEventListener("change"');
+    expect(block).toMatch(/async function setJobsPriority\(slug: string, priority: JobPriority \| null\): Promise<void>/);
+    expect(block).toContain('invoke("jobs-set-priority", slug, priority)');
+    expect(block).toMatch(/invoke\("jobs-set-priority"[\s\S]{0,200}catch \(error\) \{\s*jobsError\("jobs-set-priority", error\);[\s\S]{0,300}await refreshJobs\(\)/);
+  });
+
+  it("shows the file's priority in the selector on every render", () => {
+    const detail = jobsBlock().slice(jobsBlock().indexOf("function renderJobDetail("));
+    expect(detail.slice(0, detail.indexOf("\n}\n"))).toMatch(/\.value = view\.job\.priority \?\? ""/);
+  });
+
+  it("handles jobs-set-priority in main through jobsHandler as a write", () => {
+    expect(mainHandler("jobs-set-priority")).toMatch(/\(_event, slug: unknown, priority: unknown\) =>\s*jobsHandler\("jobs-set-priority", true, dir => setJobPriority\(dir, slug, priority\)\)/);
+  });
+
+  it("builds a textContent badge for the list, the cards and the sidebar", () => {
+    const block = jobsBlock();
+    const badge = /function jobPriorityBadge\([^)]*\): HTMLElement \{[\s\S]*?\n\}/.exec(block)?.[0] ?? "";
+    expect(badge).toContain("jobs-priority-");
+    expect(badge).toMatch(/High[\s\S]*Medium[\s\S]*Low|JOB_PRIORITY_TEXT/);
+    expect(badge).not.toContain("innerHTML");
+    expect(block).toMatch(/function buildJobRow[\s\S]*?jobPriorityBadge\(view\.job\.priority/);
+    expect(block).toMatch(/function buildJobCard[\s\S]*?jobPriorityBadge\(view\.job\.priority/);
+    const sidebarStart = source.indexOf("// Jobs sidebar section");
+    expect(source.slice(sidebarStart, source.indexOf("// End of Jobs sidebar section"))).toMatch(/jobPriorityBadge\(job\.priority, true\)/);
+    expect(block).toMatch(/JOB_PRIORITY_TEXT[^=]*= \{\s*high: "High", medium: "Medium", low: "Low"/);
+  });
+
+  it("adds the Priority column to the list header", () => {
+    expect(jobsBlock()).toMatch(/"Job"[\s\S]{0,400}"Priority"[\s\S]{0,400}"Progress"[\s\S]{0,400}"Next item"[\s\S]{0,400}"Sessions"/);
+    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\);/);
+  });
+
+  it("colours the badges red, amber and grey", () => {
+    expect(css).toMatch(/\.jobs-priority-high \{[^}]*var\(--vsc-danger\)/);
+    expect(css).toMatch(/\.jobs-priority-medium \{[^}]*#e5a50a/);
+    expect(css).toMatch(/\.jobs-priority-low \{[^}]*var\(--vsc-fg-muted\)/);
   });
 });
 

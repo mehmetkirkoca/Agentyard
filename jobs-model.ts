@@ -2,13 +2,15 @@ import {slugify} from "./learn-model";
 import {SessionStatus} from "./types";
 
 export interface JobItem { text: string; done: boolean; line: number }
-export interface ParsedJob { title: string; created?: string; sessions: string[]; items: JobItem[]; notes: string }
+export type JobPriority = "high" | "medium" | "low";
+export interface ParsedJob { title: string; created?: string; sessions: string[]; items: JobItem[]; notes: string; priority: JobPriority | null }
 export type JobLabel = "Needs approval" | "Done" | "Running" | "Unseen" | "Paused";
 
 const MAX_TITLE_LENGTH = 200;
 const MAX_ITEM_LENGTH = 500;
 const MAX_TOGGLE_TEXT_LENGTH = 10_000;
 const ITEM_RE = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/;
+export const JOB_PRIORITIES: readonly JobPriority[] = ["high", "medium", "low"];
 
 const eolOf = (content: string): string => (content.includes("\r\n") ? "\r\n" : "\n");
 const splitLines = (content: string): string[] => content.split(/\r?\n/);
@@ -34,6 +36,12 @@ function notesStart(lines: string[], from: number): number {
 function unquote(value: string): string {
   const m = /^(["'])([\s\S]*)\1$/.exec(value);
   return m ? m[2] : value;
+}
+
+// Case-insensitive on read; anything else (absent, empty, unknown) is no priority.
+function parsePriority(value: string | undefined): JobPriority | null {
+  const v = (value ?? "").trim().toLowerCase();
+  return (JOB_PRIORITIES as readonly string[]).includes(v) ? v as JobPriority : null;
 }
 
 function parseList(value: string): string[] {
@@ -76,6 +84,7 @@ export function parseJob(content: string, fallbackTitle: string): ParsedJob {
     sessions: parseList(fm.sessions ?? ""),
     items,
     notes: parseNotes(lines, bodyStart),
+    priority: parsePriority(fm.priority),
   };
 }
 
@@ -148,6 +157,25 @@ export function setSessions(content: string, sessions: string[]): string {
   return lines.join(eol);
 }
 
+// Like setSessions; null removes the line (a file without one is returned unchanged).
+export function setPriority(content: string, priority: JobPriority | null): string {
+  const eol = eolOf(content);
+  const lines = splitLines(content);
+  const fmEnd = frontmatterEnd(lines);
+  const line = priority === null ? null : `priority: ${priority}`;
+  if (fmEnd < 0) return line === null ? content : ["---", line, "---"].join(eol) + eol + content;
+  for (let i = 1; i < fmEnd; i++) {
+    if (/^priority\s*:/.test(lines[i])) {
+      if (line === null) lines.splice(i, 1);
+      else lines[i] = line;
+      return lines.join(eol);
+    }
+  }
+  if (line === null) return content;
+  lines.splice(fmEnd, 0, line);
+  return lines.join(eol);
+}
+
 export function jobTemplate(title: string, created: string): string {
   return ["---", `title: ${title}`, `created: ${created}`, "sessions: []", "---", `# ${title}`, "", "## Notes", ""].join("\n");
 }
@@ -191,6 +219,11 @@ function assertLine(v: unknown, label: string, max: number): string {
 export const assertJobTitle = (v: unknown): string => assertLine(v, "Job title", MAX_TITLE_LENGTH);
 export const assertItemText = (v: unknown): string => assertLine(v, "Item text", MAX_ITEM_LENGTH);
 // Toggling names an item that already exists, possibly written by an agent: no add-time rules, only a bound.
+export function assertPriority(v: unknown): JobPriority | null {
+  if (v === null) return null;
+  if (typeof v === "string" && (JOB_PRIORITIES as readonly string[]).includes(v)) return v as JobPriority;
+  throw new Error("Priority must be high, medium, low or null");
+}
 export function assertToggleText(v: unknown): string {
   if (typeof v !== "string") throw new Error("Item text must be a string");
   if (v.length > MAX_TOGGLE_TEXT_LENGTH) throw new Error(`Item text must be at most ${MAX_TOGGLE_TEXT_LENGTH} characters`);
