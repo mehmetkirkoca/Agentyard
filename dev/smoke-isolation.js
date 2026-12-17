@@ -1351,6 +1351,12 @@ async function checkJobs(cdp, results, home, created) {
   const storedFilters = async () => JSON.parse(await cdp.evaluate(`localStorage.getItem("jobsFilters")`) ?? "null");
   const allRows = await shownRows();
   results.check("three jobs are listed before filtering", allRows.length === 3, allRows);
+  // SMOKE_JOBS_SCREENSHOT=<file.png> saves a picture of the Jobs list here, for visual checks
+  if (process.env.SMOKE_JOBS_SCREENSHOT) {
+    const shot = await cdp.send("Page.captureScreenshot", {format: "png"});
+    fs.writeFileSync(process.env.SMOKE_JOBS_SCREENSHOT, Buffer.from(shot.data, "base64"));
+    console.log(`Jobs screenshot saved: ${process.env.SMOKE_JOBS_SCREENSHOT}`);
+  }
   await click(modalRow(slug), "a job row");
   await settle(() => cdp.evaluate(`document.activeElement === ${modalRow(slug)}`), "a focused job row");
   await slash();

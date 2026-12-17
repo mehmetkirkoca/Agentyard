@@ -2330,16 +2330,45 @@ body {
     color: var(--vsc-fg-muted);
   }
 
-  .jobs-filters,
-  .jobs-views {
+  .jobs-filters {
     @apply flex;
     gap: 4px;
   }
 
+  /* Segmented List / Cards toggle */
   .jobs-views {
     padding: 2px;
     border-radius: 4px;
     background-color: var(--vsc-bg);
+    display: flex;
+    gap: 0;
+  }
+
+  .jobs-view-btn {
+    height: 26px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    border-radius: 3px;
+    font-size: 12px;
+    background-color: transparent;
+    color: #9d9d9d;
+  }
+
+  .jobs-view-btn:hover {
+    color: var(--vsc-fg-strong);
+  }
+
+  .jobs-view-btn.active {
+    background-color: var(--vsc-active);
+    color: var(--vsc-fg-strong);
+  }
+
+  .jobs-view-btn:focus-visible {
+    outline: 1px solid var(--vsc-focus);
+    outline-offset: -1px;
   }
 
   .jobs-header-spacer {
@@ -2507,11 +2536,11 @@ body {
 
   .jobs-row {
     display: grid;
-    grid-template-columns: 28px minmax(0, 30fr) minmax(0, 9fr) minmax(0, 22fr) minmax(0, 27fr) minmax(0, 10fr);
+    grid-template-columns: 22px minmax(0, 30fr) minmax(0, 9fr) minmax(0, 22fr) minmax(0, 27fr) minmax(0, 10fr);
     align-items: center;
     gap: 12px;
     width: 100%;
-    padding: 6px 12px;
+    padding: 6px 12px 6px 8px;
     text-align: left;
     font-size: 12px;
     color: var(--vsc-fg);
@@ -2564,9 +2593,10 @@ body {
     background-color: #2a2a2b;
   }
 
-  /* Wide enough for 3 digits */
+  /* Wide enough for 3 digits; the negative margin leaves a 6px gap to the title instead of the grid's 12px */
   .jobs-row-num {
     min-width: 0;
+    margin-right: -6px;
     text-align: right;
     font-variant-numeric: tabular-nums;
     color: var(--vsc-fg-muted);

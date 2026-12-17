@@ -296,7 +296,7 @@ describe("Jobs priority wiring", () => {
 
   it("adds the Priority column to the list header", () => {
     expect(jobsBlock()).toMatch(/"Job"[\s\S]{0,400}"Priority"[\s\S]{0,400}"Progress"[\s\S]{0,400}"Next item"[\s\S]{0,400}"Sessions"/);
-    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: \d+px minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\);/);
+    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: 22px minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\);/);
   });
 
   it("colours the badges red, amber and grey", () => {
@@ -697,6 +697,39 @@ describe("Jobs title edit wiring", () => {
 
   it("handles jobs-set-title in main through jobsHandler as a write", () => {
     expect(mainHandler("jobs-set-title")).toMatch(/\(_event, slug: unknown, title: unknown\) =>\s*jobsHandler\("jobs-set-title", true, dir => setJobTitle\(dir, slug, title\)\)/);
+  });
+});
+
+describe("Jobs list layout and view toggle", () => {
+  it("starts the # column right after an 8px left padding, 22px wide, 6px from the title", () => {
+    const row = /\.jobs-row \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(row).toContain("padding: 6px 12px 6px 8px;");
+    expect(row).toContain("box-shadow: inset 3px 0 0 transparent;");
+    expect(/\.jobs-row-num \{[^}]*\}/.exec(css)?.[0]).toContain("margin-right: -6px;");
+  });
+
+  it("renders List / Cards as a segmented toggle with icons and its own classes", () => {
+    const views = /<div class="jobs-views" role="group" aria-label="View">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? "";
+    expect(views).not.toContain("learn-tab");
+    expect(views).toMatch(/<button id="jobs-view-list" class="jobs-view-btn active" type="button" aria-pressed="true"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1\.4"><path d="M1\.5 3h11M1\.5 7h11M1\.5 11h11"\/><\/svg><span>List<\/span><\/button>/);
+    const cards = /<button id="jobs-view-cards" class="jobs-view-btn" type="button" aria-pressed="false"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1\.4">([\s\S]*?)<\/svg><span>Cards<\/span><\/button>/.exec(views);
+    expect(cards).not.toBeNull();
+    const rects = [...cards![1].matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="4\.5" height="4\.5" rx="1"\/>/g)].map(m => [m[1], m[2]]);
+    expect(rects).toEqual([["1.5", "1.5"], ["8", "1.5"], ["1.5", "8"], ["8", "8"]]);
+  });
+
+  it("styles the toggle like the design and keeps aria-pressed in sync", () => {
+    const btn = /\.jobs-view-btn \{[^}]*\}/.exec(css)?.[0] ?? "";
+    for (const decl of ["height: 26px;", "padding: 0 10px;", "display: inline-flex;", "align-items: center;", "gap: 6px;", "border: 0;", "border-radius: 3px;", "font-size: 12px;", "background-color: transparent;", "color: #9d9d9d;"]) {
+      expect(btn).toContain(decl);
+    }
+    const active = /\.jobs-view-btn\.active \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(active).toContain("background-color: var(--vsc-active);");
+    expect(active).toContain("color: var(--vsc-fg-strong);");
+    const box = /\.jobs-views \{\s*padding: 2px;[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(box).toContain("border-radius: 4px;");
+    expect(box).toContain("background-color: var(--vsc-bg);");
+    expect(jobsBlock()).toMatch(/jobs-view-\$\{mode\}[\s\S]{0,200}setAttribute\("aria-pressed", String\(mode === jobsView\)\)/);
   });
 });
 
