@@ -820,6 +820,20 @@ describe("Jobs sidebar section wiring", () => {
   it("styles the job rows", () => {
     expect(css).toContain(".sidebar-job-row");
   });
+
+  it("keeps Link / Linked on one line at one width; the title shrinks with an ellipsis instead", () => {
+    const rule = (sel: string) => new RegExp(`${sel.replace(/[.]/g, "\\.")} \\{[^}]*\\}`).exec(css)?.[0] ?? "";
+    const btn = rule(".sidebar-job-link-btn");
+    for (const decl of ["flex: none;", "white-space: nowrap;", "width: 64px;", "text-align: center;", "line-height: 16px;", "align-self: center;"]) {
+      expect(btn).toContain(decl);
+    }
+    const title = rule(".sidebar-job-title");
+    for (const decl of ["flex: 1 1 auto;", "min-width: 0;", "white-space: nowrap;", "text-overflow: ellipsis;", "overflow: hidden;"]) {
+      expect(title).toContain(decl);
+    }
+    expect(rule(".sidebar-job-pct")).toMatch(/flex: none;[\s\S]*text-align: right;/);
+    expect(source).toContain('label.className = "sidebar-job-title";');
+  });
 });
 
 describe("Jobs notes wiring", () => {

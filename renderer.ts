@@ -3411,7 +3411,7 @@ function renderSidebarJobs(): void {
     row.className = "sidebar-job-row";
     row.title = job.title;
     const label = document.createElement("span");
-    label.className = "truncate";
+    label.className = "sidebar-job-title";
     label.textContent = job.title;
     label.title = job.title;
     const pct = document.createElement("span");

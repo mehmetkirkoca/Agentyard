@@ -1529,6 +1529,30 @@ async function checkJobs(cdp, results, home, created) {
   await click(byId("jobs-close"));
   results.check("Jobs closes with its close button", !!await settle(async () => !await isOpen(), "Jobs closed"));
 
+  // SMOKE_SIDEBAR_SCREENSHOT=<file.png> seeds long-titled jobs next to the linked one, saves a picture
+  // of the sidebar JOBS section and removes them again
+  if (process.env.SMOKE_SIDEBAR_SCREENSHOT) {
+    const extra = [
+      ["sidebar-shot-1", "Ödeme servisinde para birimi yuvarlama hatasını düzelt", "high"],
+      ["sidebar-shot-2", "Kullanıcı profil sayfasının yeniden tasarımı ve erişilebilirlik", "medium"],
+      ["sidebar-shot-3", "Short one", null],
+      ["sidebar-shot-4", "İçerik yönetim paneli için toplu dışa aktarma özelliği", "low"],
+      ["sidebar-shot-5", "Bildirim ayarları", "high"],
+    ];
+    for (const [id, t, prio] of extra) {
+      fs.writeFileSync(path.join(jobsDir, `${id}.md`), `---\ntitle: ${t}\n${prio ? `priority: ${prio}\n` : ""}sessions: []\n---\n# ${t}\n\n- [x] a\n- [ ] b\n- [ ] c\n`);
+    }
+    await settle(async () => await cdp.evaluate(`document.querySelectorAll("#jobs-sidebar-list .sidebar-job-row").length`) >= 6, "six sidebar job rows", 10000);
+    const rect = await cdp.evaluate(`(() => { const r = document.getElementById("jobs-section").getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; })()`);
+    const shot = await cdp.send("Page.captureScreenshot", {format: "png", clip: {...rect, scale: 2}});
+    fs.writeFileSync(process.env.SMOKE_SIDEBAR_SCREENSHOT, Buffer.from(shot.data, "base64"));
+    const rowHeights = await cdp.evaluate(`[...document.querySelectorAll("#jobs-sidebar-list .sidebar-job-row")].map(r => Math.round(r.getBoundingClientRect().height))`);
+    const buttonBoxes = await cdp.evaluate(`[...document.querySelectorAll("#jobs-sidebar-list .sidebar-job-link-btn")].map(b => [b.textContent, Math.round(b.getBoundingClientRect().width), Math.round(b.getBoundingClientRect().height)])`);
+    console.log(`Sidebar screenshot saved: ${process.env.SMOKE_SIDEBAR_SCREENSHOT} rows=${JSON.stringify(rowHeights)} buttons=${JSON.stringify(buttonBoxes)}`);
+    for (const [id] of extra) fs.unlinkSync(path.join(jobsDir, `${id}.md`));
+    await settle(async () => await cdp.evaluate(`document.querySelectorAll("#jobs-sidebar-list .sidebar-job-row").length`) < 6, "the seeded rows gone", 10000);
+  }
+
   const errorToasts = (await toasts()).filter(t => t.kind.includes("toast-error"));
   results.check("Jobs showed no error toast", errorToasts.length === 0, errorToasts.slice(0, 3));
   results.check("Jobs logged no uncaught exception or console error", pageErrors.length === 0, pageErrors.slice(0, 5));

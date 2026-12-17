@@ -3110,14 +3110,34 @@ body {
     background-color: var(--vsc-hover);
   }
 
+  /* The title takes the free space and is the only part that shrinks (with an ellipsis), so the
+     badge, % and button keep their places on every row */
+  .sidebar-job-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
   .sidebar-job-pct {
-    margin-left: auto;
+    flex: none;
+    min-width: 30px;
+    text-align: right;
     font-size: 11px;
     color: var(--vsc-fg-muted);
   }
 
+  /* Without flex: none the button shrank next to a long title and wrapped "+" over "Link";
+     one fixed width for "+ Link" and "✓ Linked" keeps the columns aligned */
   .sidebar-job-link-btn {
-    padding: 1px 6px;
+    flex: none;
+    align-self: center;
+    width: 64px;
+    padding: 0 4px;
+    line-height: 16px;
+    white-space: nowrap;
+    text-align: center;
     border-radius: 3px;
     font-size: 11px;
     border: 1px solid var(--vsc-border-strong);
