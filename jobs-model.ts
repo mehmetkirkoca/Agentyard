@@ -141,6 +141,30 @@ export function addItem(content: string, text: string): string {
   return lines.join(eol);
 }
 
+// The item on `line` when it is a checklist item (before the notes) whose text is `text`, else null.
+function itemAt(content: string, line: number, text: string): JobItem | null {
+  return parseJob(content, "").items.find(i => i.line === line && i.text === text.trim()) ?? null;
+}
+
+// Changes the text of the item the user saw at `line`; marker, indentation, state and every other
+// line stay as they are. Null when that line no longer holds that item.
+export function editItem(content: string, line: number, oldText: string, newText: string): string | null {
+  const text = assertEditedItemText(newText);
+  if (!itemAt(content, line, oldText)) return null;
+  const lines = splitLines(content);
+  const prefix = /^\s*[-*]\s+\[[ xX]\]\s+/.exec(lines[line])![0];
+  lines[line] = prefix + text;
+  return lines.join(eolOf(content));
+}
+
+// Removes the item the user saw at `line`. Null when that line no longer holds that item.
+export function removeItem(content: string, line: number, text: string): string | null {
+  if (!itemAt(content, line, text)) return null;
+  const lines = splitLines(content);
+  lines.splice(line, 1);
+  return lines.join(eolOf(content));
+}
+
 export function setSessions(content: string, sessions: string[]): string {
   const eol = eolOf(content);
   const line = `sessions: [${sessions.join(", ")}]`;
@@ -274,6 +298,13 @@ function assertLine(v: unknown, label: string, max: number): string {
 export const assertJobTitle = (v: unknown): string => assertLine(v, "Job title", MAX_TITLE_LENGTH);
 export const assertItemText = (v: unknown): string => assertLine(v, "Item text", MAX_ITEM_LENGTH);
 // Toggling names an item that already exists, possibly written by an agent: no add-time rules, only a bound.
+// An edited item follows the add-time rules and may hold no control characters (tabs included).
+export function assertEditedItemText(v: unknown): string {
+  const s = assertItemText(v);
+  if (/[\u0000-\u001f\u007f]/.test(s)) throw new Error("Item text must not contain control characters");
+  return s;
+}
+
 export function assertPriority(v: unknown): JobPriority | null {
   if (v === null) return null;
   if (typeof v === "string" && (JOB_PRIORITIES as readonly string[]).includes(v)) return v as JobPriority;

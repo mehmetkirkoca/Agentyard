@@ -1285,6 +1285,53 @@ async function checkJobs(cdp, results, home, created) {
       results.check("notes written into the job file appear in #jobs-notes as plain text", !!notesShown, {notes: await text(byId("jobs-notes"))});
     }
   }
+  // ---- Checklist items: double-click edits a line; F2 edits and Delete inside the input stays text editing;
+  // × → No keeps the item, × → Yes removes its line
+  const checkRow = (i) => `${byId("jobs-checklist")}.querySelectorAll(".jobs-check-row")[${i}]`;
+  const editInput = `${byId("jobs-checklist")}.querySelector(".jobs-item-edit-input")`;
+  const itemConfirmShown = () => cdp.evaluate(`!!${byId("jobs-checklist")}.querySelector(".jobs-item-confirm")`);
+  await click(modalRow(slug), "the first job's row");
+  await settle(async () => await text(byId("jobs-detail-title")) === title && await cdp.evaluate(`${byId("jobs-checklist")}.querySelectorAll(".jobs-check-row").length`) === 3, "the first job's three items");
+  const textPos = await cdp.evaluate(`(() => { const el = ${checkRow(2)}.querySelector(".jobs-check-text"); el.scrollIntoView({block: "nearest"}); const r = el.getBoundingClientRect(); return {x: r.x + 4, y: r.y + r.height / 2}; })()`);
+  for (const clickCount of [1, 2]) {
+    await cdp.send("Input.dispatchMouseEvent", {type: "mousePressed", x: textPos.x, y: textPos.y, button: "left", clickCount});
+    await cdp.send("Input.dispatchMouseEvent", {type: "mouseReleased", x: textPos.x, y: textPos.y, button: "left", clickCount});
+  }
+  const editing = await settle(async () => await cdp.evaluate(`document.activeElement === ${editInput}`) && await cdp.evaluate(`${editInput}.value`) === items[2], "the inline edit input");
+  results.check("double-clicking an item's text opens the inline edit with its text, without ticking it", !!editing && readJob(slug).includes(`- [ ] ${items[2]}`), {file: readJob(slug)});
+  const edited = "Testleri yeniden çalıştır";
+  await cdp.send("Input.insertText", {text: edited}); // the text is selected, so this replaces it
+  await press("Enter", "Enter", 13);
+  const editSaved = await settle(async () => readJob(slug)?.includes(`- [ ] ${edited}\n`) && !readJob(slug).includes(items[2])
+    && await text(`${checkRow(2)}?.querySelector(".jobs-check-text")`) === edited, "the edited line on disk");
+  results.check("Enter saves the edit: only that line's text changes in the file", !!editSaved, {file: readJob(slug)});
+
+  const fileBeforeF2 = readJob(slug);
+  await cdp.evaluate(`${checkRow(0)}.querySelector(".jobs-check").focus()`);
+  await press("F2", "F2", 113);
+  const f2Editing = await settle(async () => await cdp.evaluate(`document.activeElement === ${editInput}`), "the F2 edit input");
+  await press("End", "End", 35);
+  await press("Delete", "Delete", 46);
+  await sleep(300);
+  results.check("F2 on an item row edits it, and Delete inside the input opens no confirmation", !!f2Editing && !await itemConfirmShown()
+    && await cdp.evaluate(`${byId("jobs-delete-confirm")}.classList.contains("hidden")`) && await cdp.evaluate(`document.activeElement === ${editInput}`), {confirm: await itemConfirmShown()});
+  await press("Escape", "Escape", 27);
+  const editCancelled = await settle(async () => !await cdp.evaluate(`!!${editInput}`) && await isOpen(), "the edit cancelled by Esc");
+  results.check("Esc cancels the item edit, keeps the modal open and the file unchanged", !!editCancelled && readJob(slug) === fileBeforeF2);
+
+  await click(`${checkRow(1)}.querySelector(".jobs-item-remove")`, "the second item's ×");
+  const itemAsked = await settle(async () => await itemConfirmShown() && await cdp.evaluate(`document.activeElement?.classList.contains("jobs-item-no")`), "Delete item? with No focused");
+  results.check("× asks Delete item? on the row with No focused", !!itemAsked && (await text(`${checkRow(1)}.querySelector(".jobs-item-confirm")`))?.startsWith("Delete item?"));
+  await click(`${checkRow(1)}.querySelector(".jobs-item-no")`, "No");
+  const itemKept = await settle(async () => !await itemConfirmShown(), "the item confirmation closed");
+  results.check("No keeps the item", !!itemKept && readJob(slug).includes(`- [x] ${items[1]}`));
+  await click(`${checkRow(1)}.querySelector(".jobs-item-remove")`, "the second item's ×");
+  await settle(() => itemConfirmShown(), "Delete item? again");
+  await click(`${checkRow(1)}.querySelector(".jobs-item-yes")`, "Yes");
+  const itemRemoved = await settle(async () => !readJob(slug)?.includes(items[1])
+    && await cdp.evaluate(`${byId("jobs-checklist")}.querySelectorAll(".jobs-check-row").length`) === 2, "the removed item");
+  results.check("Yes removes the item's line from the file and the checklist", !!itemRemoved && readJob(slug).includes(`- [x] ${items[0]}\n- [ ] ${edited}`), {file: readJob(slug)});
+
   // ---- Delete: Delete key + Esc and the button + No keep the job; Yes removes the file, the row, the order entry
   const delSlug = "ikinci-is";
   const delTitle = "İkinci iş";

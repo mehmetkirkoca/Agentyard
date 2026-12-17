@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
-  addJobItem, createJob, deleteJob, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, setJobPriority, toggleJobItem, unlinkSession,
+  addJobItem, createJob, deleteJob, editJobItem, ensureJobsDir, jobOfSession, jobsSignature, linkSession, listJobs, removeJobItem, setJobPriority, toggleJobItem, unlinkSession,
 } from "./jobs-store";
 import {jobsDir} from "./claude-paths";
 
@@ -300,5 +300,45 @@ describe("deleteJob", () => {
     fs.writeFileSync(path.join(dir, "folder.md", "inner.md"), "keep");
     expect(() => deleteJob(dir, "folder")).toThrow(/not a file/);
     expect(fs.readFileSync(path.join(dir, "folder.md", "inner.md"), "utf8")).toBe("keep");
+  });
+});
+
+describe("editJobItem and removeJobItem", () => {
+  const src = "---\ntitle: T\n---\n# T\n- [x] First\n- [ ] Second\n- [ ] Third\n\n## Notes\nkeep\n";
+  beforeEach(() => { fs.writeFileSync(path.join(dir, "t.md"), src); });
+
+  it("edits the item's text in place, keeping its state", () => {
+    editJobItem(dir, "t", 4, "First", "First, edited");
+    expect(read("t")).toBe(src.replace("- [x] First", "- [x] First, edited"));
+  });
+
+  it("removes the item's line only", () => {
+    removeJobItem(dir, "t", 5, "Second");
+    expect(read("t")).toBe(src.replace("- [ ] Second\n", ""));
+    expect(listJobs(dir)[0].items.map(i => i.text)).toEqual(["First", "Third"]);
+  });
+
+  it("re-reads the file: an outside edit that moved or changed the item is refused, not overwritten", () => {
+    fs.writeFileSync(path.join(dir, "t.md"), src.replace("- [x] First\n", "- [ ] Inserted\n- [x] First\n"));
+    const before = read("t");
+    expect(() => editJobItem(dir, "t", 4, "First", "x")).toThrow("The item changed on disk; refresh and try again.");
+    expect(() => removeJobItem(dir, "t", 5, "Second")).toThrow("The item changed on disk; refresh and try again.");
+    expect(read("t")).toBe(before);
+    removeJobItem(dir, "t", 6, "Second");
+    expect(read("t")).not.toContain("Second");
+  });
+
+  it("rejects bad text, lines and ids without writing", () => {
+    for (const bad of ["", "a\nb", "a\u0001b", 3]) expect(() => editJobItem(dir, "t", 4, "First", bad)).toThrow(/Item text/);
+    for (const line of [-1, 1.5, "4", null]) {
+      expect(() => editJobItem(dir, "t", line, "First", "x")).toThrow(/line/);
+      expect(() => removeJobItem(dir, "t", line, "First")).toThrow(/line/);
+    }
+    for (const bad of ["../t", ".hidden", "a/b", "", 5]) {
+      expect(() => editJobItem(dir, bad, 4, "First", "x")).toThrow();
+      expect(() => removeJobItem(dir, bad, 4, "First")).toThrow();
+    }
+    expect(() => removeJobItem(dir, "missing", 4, "First")).toThrow(/Could not read "missing"/);
+    expect(read("t")).toBe(src);
   });
 });

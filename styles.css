@@ -2739,7 +2739,7 @@ body {
   }
 
   .jobs-check-row {
-    @apply flex items-start cursor-pointer;
+    @apply flex items-start;
     gap: 10px;
     padding: 6px 8px;
     border-radius: 3px;
@@ -2762,6 +2762,58 @@ body {
     @apply flex-1;
     line-height: 1.4;
     overflow-wrap: anywhere;
+  }
+
+  .jobs-item-edit,
+  .jobs-item-remove {
+    @apply flex-none;
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--vsc-fg-muted);
+    border-radius: 3px;
+    opacity: 0;
+  }
+
+  .jobs-check-row:hover .jobs-item-edit,
+  .jobs-check-row:hover .jobs-item-remove,
+  .jobs-check-row:focus-within .jobs-item-edit,
+  .jobs-check-row:focus-within .jobs-item-remove {
+    opacity: 1;
+  }
+
+  .jobs-item-edit:hover,
+  .jobs-item-edit:focus-visible {
+    color: var(--vsc-fg-strong);
+  }
+
+  .jobs-item-remove:hover,
+  .jobs-item-remove:focus-visible {
+    color: var(--vsc-danger);
+  }
+
+  .jobs-item-edit:focus-visible,
+  .jobs-item-remove:focus-visible {
+    outline: 1px solid var(--vsc-focus);
+  }
+
+  .jobs-item-edit-input {
+    @apply flex-1;
+    min-width: 0;
+    padding: 2px 6px;
+    font-size: 13px;
+  }
+
+  .jobs-item-confirm {
+    @apply flex flex-none items-center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--vsc-fg-strong);
+  }
+
+  .jobs-item-confirm button {
+    padding: 1px 8px;
+    font-size: 12px;
   }
 
   .jobs-check-row.done .jobs-check-text {

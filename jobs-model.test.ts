@@ -1,6 +1,6 @@
 import {SessionStatus} from "./types";
 import {
-  addItem, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
+  addItem, editItem, removeItem, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
   mergeOrder, moveInOrder, nextJobSort, parseJob, parseJobSort, sessionUrgency, setItemDone, setPriority, setSessions,
   sortJobs, JobItem, JobSortFields,
 } from "./jobs-model";
@@ -332,5 +332,48 @@ describe("job sorting", () => {
     for (const bad of [null, "", "x", "[]", "null", '{"key":"next","dir":"asc"}', '{"key":"job","dir":"up"}', '{"key":"job"}']) {
       expect(parseJobSort(bad)).toBeNull();
     }
+  });
+});
+
+describe("editItem", () => {
+  it("replaces only the text of the item on that line, keeping marker, indentation and state", () => {
+    expect(editItem(SAMPLE, 9, "Apply review feedback", "Apply the review")).toBe(SAMPLE.replace("- [ ] Apply review feedback", "- [ ] Apply the review"));
+    expect(editItem(SAMPLE, 7, "Reproduce the bug locally", "Reproduce it")).toBe(SAMPLE.replace("- [x] Reproduce the bug locally", "- [x] Reproduce it"));
+    expect(editItem("# T\n  * [X]   Indented  \n", 1, "Indented", "Moved")).toBe("# T\n  * [X]   Moved\n");
+  });
+  it("trims the new text", () => {
+    expect(editItem("- [ ] a\n", 0, "a", "  b  ")).toBe("- [ ] b\n");
+  });
+  it("keeps CRLF and every other byte", () => {
+    const src = "---\r\ntitle: X\r\n---\r\n- [ ] a\r\n- [x] b\r\n\r\n## Notes\r\nn\r\n";
+    expect(editItem(src, 4, "b", "c")).toBe(src.replace("- [x] b", "- [x] c"));
+  });
+  it("returns null when the line no longer holds that item", () => {
+    expect(editItem(SAMPLE, 9, "Something else", "x")).toBeNull();
+    expect(editItem(SAMPLE, 8, "Apply review feedback", "x")).toBeNull();
+    expect(editItem(SAMPLE, 12, "not an item", "x")).toBeNull();
+    expect(editItem(SAMPLE, 99, "Apply review feedback", "x")).toBeNull();
+    expect(editItem(SAMPLE, 5, "HBY-347 Payment bug", "x")).toBeNull();
+  });
+  it("rejects empty, multi-line, control-character and over-long text", () => {
+    for (const bad of ["", "   ", "a\nb", "a\rb", "a\u0000b", "a\u0007b", "a\tb", "x".repeat(501), 5, null]) {
+      expect(() => editItem(SAMPLE, 9, "Apply review feedback", bad as string)).toThrow(/Item text/);
+    }
+  });
+});
+
+describe("removeItem", () => {
+  it("removes only that line", () => {
+    expect(removeItem(SAMPLE, 8, "Find root cause: currency rounding")).toBe(SAMPLE.replace("- [x] Find root cause: currency rounding\n", ""));
+    expect(removeItem("- [ ] a\n- [ ] a\n", 1, "a")).toBe("- [ ] a\n");
+  });
+  it("keeps CRLF and every other byte", () => {
+    const src = "- [ ] a\r\n- [x] b\r\n- [ ] c\r\n";
+    expect(removeItem(src, 1, "b")).toBe("- [ ] a\r\n- [ ] c\r\n");
+  });
+  it("returns null when the line no longer holds that item", () => {
+    expect(removeItem(SAMPLE, 9, "Other")).toBeNull();
+    expect(removeItem(SAMPLE, 12, "not an item")).toBeNull();
+    expect(removeItem(SAMPLE, -1, "x")).toBeNull();
   });
 });

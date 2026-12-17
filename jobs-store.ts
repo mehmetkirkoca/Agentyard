@@ -5,14 +5,17 @@ import * as fs from "fs";
 import * as path from "path";
 import {
   addItem,
+  assertEditedItemText,
   assertItemText,
   assertJobTitle,
   assertPriority,
   assertToggleText,
+  editItem,
   jobSlug,
   jobTemplate,
   ParsedJob,
   parseJob,
+  removeItem,
   setItemDone,
   setPriority,
   setSessions,
@@ -137,6 +140,34 @@ export function addJobItem(dir: string, slug: unknown, text: unknown): void {
   const itemText = assertItemText(text);
   const file = jobFile(dir, slug);
   writeAtomic(file, addItem(readFile(file, String(slug)), itemText));
+}
+
+const ITEM_CHANGED = "The item changed on disk; refresh and try again.";
+
+function assertItemLine(line: unknown): number {
+  if (!(Number.isInteger(line) && (line as number) >= 0)) throw new Error("line must be a non-negative integer");
+  return line as number;
+}
+
+// Both act on the item the user saw (line + text) in the file as it is now, so an outside change is refused.
+export function editJobItem(dir: string, slug: unknown, line: unknown, oldText: unknown, newText: unknown): void {
+  const text = assertEditedItemText(newText);
+  const old = assertToggleText(oldText);
+  const at = assertItemLine(line);
+  const file = jobFile(dir, slug);
+  const content = readFile(file, String(slug));
+  const next = editItem(content, at, old, text);
+  if (next === null) throw new Error(ITEM_CHANGED);
+  if (next !== content) writeAtomic(file, next);
+}
+
+export function removeJobItem(dir: string, slug: unknown, line: unknown, text: unknown): void {
+  const old = assertToggleText(text);
+  const at = assertItemLine(line);
+  const file = jobFile(dir, slug);
+  const next = removeItem(readFile(file, String(slug)), at, old);
+  if (next === null) throw new Error(ITEM_CHANGED);
+  writeAtomic(file, next);
 }
 
 // Permanent: unlinks that one file (lstat, so a folder or a missing file is refused, never recursed into).

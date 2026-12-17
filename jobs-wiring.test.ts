@@ -441,6 +441,77 @@ describe("Jobs delete wiring", () => {
   });
 });
 
+describe("Jobs checklist item edit and delete wiring", () => {
+  const fn = (name: string) => {
+    const block = jobsBlock();
+    const start = block.indexOf(`function ${name}(`);
+    return start < 0 ? "" : block.slice(start, block.indexOf("\n}\n", start));
+  };
+  const rowBuilder = () => fn("buildJobsCheckRow");
+
+  it("builds item rows as divs (not labels) with a pencil and an × button, by textContent", () => {
+    const row = rowBuilder();
+    expect(row).toMatch(/jobsEl\("div", item\.done \? "jobs-check-row done" : "jobs-check-row"\)/);
+    expect(row).toMatch(/jobsEl\("button", "jobs-item-edit", "✎"\)/);
+    expect(row).toMatch(/jobsEl\("button", "jobs-item-remove", "×"\)/);
+    expect(row).toContain('setAttribute("aria-label", "Edit item")');
+    expect(row).toContain('setAttribute("aria-label", "Delete item")');
+    expect(row).toContain('toggleJobsItem(view.job.slug, item.text, box.checked, item.line)');
+    expect(fn("renderJobDetail")).toContain("buildJobsCheckRow(");
+    expect(jobsBlock()).not.toContain("innerHTML");
+  });
+
+  it("starts editing on double-click of the text or the pencil", () => {
+    const row = rowBuilder();
+    expect(row).toMatch(/addEventListener\("dblclick", \(\) => \{?\s*startJobsItemEdit\(/);
+    expect(row).toMatch(/edit\.addEventListener\("click", \(\) => \{?\s*startJobsItemEdit\(/);
+  });
+
+  it("edits through an inline input: Enter saves through jobs-edit-item, errors go to jobsError", () => {
+    const row = rowBuilder();
+    expect(row).toMatch(/jobsEl\("input", "form-input jobs-item-edit-input"\)/);
+    expect(row).toMatch(/e\.key !== "Enter"\) return;[\s\S]{0,80}saveJobsItemEdit\(\)/);
+    const save = fn("saveJobsItemEdit");
+    expect(save).toContain('invoke("jobs-edit-item", edit.slug, edit.line, edit.text, edit.value)');
+    expect(save).toMatch(/catch \(error\) \{\s*jobsError\("jobs-edit-item", error\);/);
+    expect(save).toContain("await refreshJobs()");
+  });
+
+  it("asks Delete item? inline on the row, focusing No; Yes removes through jobs-remove-item", () => {
+    const row = rowBuilder();
+    expect(row).toContain('"Delete item?"');
+    expect(row).toMatch(/jobsEl\("button", "btn-danger jobs-item-yes", "Yes"\)/);
+    expect(row).toMatch(/jobsEl\("button", "btn-secondary jobs-item-no", "No"\)/);
+    expect(row).toMatch(/remove\.addEventListener\("click", \(\) => \{?\s*showJobsItemConfirm\(/);
+    expect(fn("showJobsItemConfirm")).toContain(".jobs-item-no");
+    const del = fn("removeJobsItemFromConfirm");
+    expect(del).toContain('invoke("jobs-remove-item", confirm.slug, confirm.line, confirm.text)');
+    expect(del).toMatch(/catch \(error\) \{\s*jobsError\("jobs-remove-item", error\);/);
+  });
+
+  it("F2 and Delete act only from an item row, never while typing in an input", () => {
+    const keys = fn("onJobsCheckRowKeydown");
+    expect(keys).toMatch(/instanceof HTMLInputElement && target\.type !== "checkbox"/);
+    expect(keys).toMatch(/instanceof HTMLTextAreaElement/);
+    expect(keys).toMatch(/e\.key === "F2"[\s\S]{0,120}startJobsItemEdit\(/);
+    expect(keys).toMatch(/e\.key === "Delete"[\s\S]{0,120}showJobsItemConfirm\(/);
+    expect(rowBuilder()).toMatch(/row\.addEventListener\("keydown", \(e\) => \{?\s*onJobsCheckRowKeydown\(e,/);
+  });
+
+  it("Esc cancels an item edit or confirmation before the modal closes", () => {
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,700}if \(jobsItemEdit\) cancelJobsItemEdit\(\);\s*else if \(jobsItemConfirm\) hideJobsItemConfirm\(\);[\s\S]{0,600}closeJobs\(\)/);
+  });
+
+  it("handles both channels in main through jobsHandler as writes", () => {
+    expect(mainHandler("jobs-edit-item")).toMatch(/\(_event, slug: unknown, line: unknown, oldText: unknown, newText: unknown\) =>\s*jobsHandler\("jobs-edit-item", true, dir => editJobItem\(dir, slug, line, oldText, newText\)\)/);
+    expect(mainHandler("jobs-remove-item")).toMatch(/\(_event, slug: unknown, line: unknown, text: unknown\) =>\s*jobsHandler\("jobs-remove-item", true, dir => removeJobItem\(dir, slug, line, text\)\)/);
+  });
+
+  it("shows the row buttons on hover and keyboard focus", () => {
+    expect(css).toMatch(/\.jobs-check-row:hover \.jobs-item-edit,[\s\S]{0,200}\.jobs-check-row:focus-within \.jobs-item-remove \{[^}]*opacity: 1/);
+  });
+});
+
 describe("Jobs sidebar section wiring", () => {
   const sidebarBlock = () => {
     const start = source.indexOf("// Jobs sidebar section");

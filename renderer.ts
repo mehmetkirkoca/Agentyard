@@ -9,7 +9,7 @@ import {LEARN_STATUSES, LearnStatus, parseConcept, setConceptStatus, STATUS_LABE
 // Types only: erased by esbuild, so none of learn-store's fs code reaches the renderer bundle
 import type {LearnSaveResult, LearnTopic} from "./learn-store";
 import {jobLabel, jobProgress, mergeOrder, moveInOrder, nextJobSort, parseJobSort, sessionUrgency, sortJobs} from "./jobs-model";
-import type {JobPriority, JobSort, JobSortKey} from "./jobs-model";
+import type {JobItem, JobPriority, JobSort, JobSortKey} from "./jobs-model";
 import type {JobSummary} from "./jobs-store";
 import {learnPreviewMode, renderLearnMarkdown} from "./learn-preview";
 import {fileKey, mergeFiles, rankFiles} from "./fuzzy-match";
@@ -1330,7 +1330,9 @@ window.addEventListener("keydown", (e) => {
     e.stopPropagation();
     // An open inline input or delete confirmation is cancelled first; the next Esc closes the modal
     const itemInput = document.getElementById("jobs-item-input") as HTMLInputElement | null;
-    if (!document.getElementById("jobs-delete-confirm")?.classList.contains("hidden")) hideJobsDeleteConfirm();
+    if (jobsItemEdit) cancelJobsItemEdit();
+    else if (jobsItemConfirm) hideJobsItemConfirm();
+    else if (!document.getElementById("jobs-delete-confirm")?.classList.contains("hidden")) hideJobsDeleteConfirm();
     else if (!document.getElementById("jobs-new-title")?.classList.contains("hidden")) hideJobsNewTitle();
     else if (itemInput && document.activeElement === itemInput) {
       itemInput.value = "";
@@ -2181,6 +2183,9 @@ let jobsPriorityWriting = false;
 let jobsPriorityRequested: {slug: string; priority: JobPriority | null} | null = null;
 let jobsDeleteSlug: string | null = null;
 let jobsDeleting = false;
+// The checklist item being edited inline or asked about, at most one at a time
+let jobsItemEdit: (JobsItemRef & {value: string; caret?: number}) | null = null;
+let jobsItemConfirm: JobsItemRef | null = null;
 // Where the selection goes when the job being deleted disappears (a jobs-changed render can come first)
 let jobsDeleteNext: string | null = null;
 let jobsRefreshSeq = 0;
@@ -2407,6 +2412,192 @@ function buildJobSession(id: string): HTMLElement {
   return row;
 }
 
+interface JobsItemRef { slug: string; line: number; text: string; index: number }
+const isItem = (state: JobsItemRef | null, slug: string, item: JobItem) => !!state && state.slug === slug && state.line === item.line && state.text === item.text;
+
+// A checklist row: the checkbox, the text (double-click edits), ✎ and × (shown on hover/focus). The
+// same row shows the inline edit input or the Delete item? confirmation when one is open for it.
+function buildJobsCheckRow(view: JobRowView, item: JobItem, index: number): HTMLElement {
+  const slug = view.job.slug;
+  const ref: JobsItemRef = {slug, line: item.line, text: item.text, index};
+  const row = jobsEl("div", item.done ? "jobs-check-row done" : "jobs-check-row");
+  const box = jobsEl("input", "jobs-check");
+  box.type = "checkbox";
+  box.checked = item.done;
+  box.disabled = jobsItemBusy;
+  box.setAttribute("aria-label", item.text);
+  box.dataset.jobsFocus = `item:${slug}:${index}`;
+  box.addEventListener("change", () => { void toggleJobsItem(view.job.slug, item.text, box.checked, item.line); });
+  row.append(box);
+  row.addEventListener("keydown", (e) => { onJobsCheckRowKeydown(e, ref); });
+
+  if (isItem(jobsItemEdit, slug, item) && jobsItemEdit) {
+    const state = jobsItemEdit;
+    const input = jobsEl("input", "form-input jobs-item-edit-input");
+    input.type = "text";
+    input.maxLength = 500;
+    input.spellcheck = false;
+    input.value = state.value;
+    input.disabled = jobsItemBusy;
+    input.setAttribute("aria-label", "Item text");
+    input.dataset.jobsFocus = `itemedit:${slug}:${item.line}`;
+    // Status changes re-render the checklist mid-edit: the text and the caret are kept in the state
+    const keepCaret = () => { state.caret = input.selectionStart ?? input.value.length; };
+    input.addEventListener("input", () => {
+      state.value = input.value;
+      keepCaret();
+    });
+    for (const event of ["keyup", "mouseup", "select"]) input.addEventListener(event, keepCaret);
+    input.addEventListener("focus", () => {
+      if (state.caret !== undefined) input.setSelectionRange(state.caret, state.caret);
+    });
+    // Esc is handled by the capture-phase shortcut handler
+    input.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      void saveJobsItemEdit();
+    });
+    row.append(input);
+    return row;
+  }
+
+  const text = jobsEl("span", "jobs-check-text", item.text);
+  text.addEventListener("dblclick", () => {
+    startJobsItemEdit(ref);
+  });
+  row.append(text);
+
+  if (isItem(jobsItemConfirm, slug, item)) {
+    const yes = jobsEl("button", "btn-danger jobs-item-yes", "Yes");
+    const no = jobsEl("button", "btn-secondary jobs-item-no", "No");
+    yes.type = "button";
+    no.type = "button";
+    yes.disabled = jobsItemBusy;
+    yes.dataset.jobsFocus = `itemyes:${slug}:${item.line}`;
+    no.dataset.jobsFocus = `itemno:${slug}:${item.line}`;
+    yes.addEventListener("click", () => { void removeJobsItemFromConfirm(); });
+    no.addEventListener("click", () => { hideJobsItemConfirm(); });
+    const confirm = jobsEl("span", "jobs-item-confirm");
+    confirm.append(jobsEl("span", "jobs-item-confirm-text", "Delete item?"), yes, no);
+    row.append(confirm);
+    return row;
+  }
+
+  const edit = jobsEl("button", "jobs-item-edit", "✎");
+  edit.type = "button";
+  edit.title = "Edit item (F2)";
+  edit.setAttribute("aria-label", "Edit item");
+  edit.disabled = jobsItemBusy;
+  edit.addEventListener("click", () => {
+    startJobsItemEdit(ref);
+  });
+  const remove = jobsEl("button", "jobs-item-remove", "×");
+  remove.type = "button";
+  remove.title = "Delete item (Del)";
+  remove.setAttribute("aria-label", "Delete item");
+  remove.disabled = jobsItemBusy;
+  remove.addEventListener("click", () => {
+    showJobsItemConfirm(ref);
+  });
+  row.append(edit, remove);
+  return row;
+}
+
+// F2 edits and Delete asks, from anywhere on an item row except while typing in an input
+function onJobsCheckRowKeydown(e: KeyboardEvent, ref: JobsItemRef) {
+  const target = e.target;
+  if (target instanceof HTMLInputElement && target.type !== "checkbox") return;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  if (e.key === "F2") {
+    e.preventDefault();
+    startJobsItemEdit(ref);
+  } else if (e.key === "Delete") {
+    e.preventDefault();
+    showJobsItemConfirm(ref);
+  }
+}
+
+function focusJobsKey(key: string) {
+  jobsModal()?.querySelector<HTMLElement>(`[data-jobs-focus="${CSS.escape(key)}"]`)?.focus();
+}
+
+function startJobsItemEdit(ref: JobsItemRef) {
+  if (jobsItemBusy) return;
+  jobsItemConfirm = null;
+  jobsItemEdit = {...ref, value: ref.text};
+  renderJobs();
+  const input = document.querySelector<HTMLInputElement>("#jobs-checklist .jobs-item-edit-input");
+  input?.focus();
+  input?.select();
+}
+
+function cancelJobsItemEdit() {
+  const edit = jobsItemEdit;
+  jobsItemEdit = null;
+  renderJobs();
+  if (edit) focusJobsKey(`item:${edit.slug}:${edit.index}`);
+}
+
+async function saveJobsItemEdit(): Promise<void> {
+  const edit = jobsItemEdit;
+  if (!edit || jobsItemBusy) return;
+  if (edit.value.trim() === edit.text) {
+    cancelJobsItemEdit();
+    return;
+  }
+  jobsItemBusy = true;
+  let saved = false;
+  try {
+    await window.agentyard.invoke("jobs-edit-item", edit.slug, edit.line, edit.text, edit.value);
+    saved = true;
+  } catch (error) {
+    jobsError("jobs-edit-item", error);
+  } finally {
+    jobsItemBusy = false;
+  }
+  // A failed save keeps the input open with the typed text, so it can be fixed or cancelled
+  if (saved && jobsItemEdit === edit) jobsItemEdit = null;
+  await refreshJobs();
+  if (saved) focusJobsKey(`item:${edit.slug}:${edit.index}`);
+  else document.querySelector<HTMLInputElement>("#jobs-checklist .jobs-item-edit-input")?.focus();
+}
+
+function showJobsItemConfirm(ref: JobsItemRef) {
+  if (jobsItemBusy) return;
+  jobsItemEdit = null;
+  jobsItemConfirm = ref;
+  renderJobs();
+  document.querySelector<HTMLElement>("#jobs-checklist .jobs-item-no")?.focus();
+}
+
+function hideJobsItemConfirm() {
+  const confirm = jobsItemConfirm;
+  jobsItemConfirm = null;
+  renderJobs();
+  if (confirm) focusJobsKey(`item:${confirm.slug}:${confirm.index}`);
+}
+
+async function removeJobsItemFromConfirm(): Promise<void> {
+  const confirm = jobsItemConfirm;
+  if (!confirm || jobsItemBusy) return;
+  jobsItemBusy = true;
+  try {
+    await window.agentyard.invoke("jobs-remove-item", confirm.slug, confirm.line, confirm.text);
+  } catch (error) {
+    jobsError("jobs-remove-item", error);
+  } finally {
+    jobsItemBusy = false;
+  }
+  if (jobsItemConfirm === confirm) jobsItemConfirm = null;
+  await refreshJobs();
+  // The row that took its place, else the one before it, else the list
+  const boxes = document.querySelectorAll<HTMLElement>("#jobs-checklist .jobs-check");
+  const next = boxes[Math.min(confirm.index, boxes.length - 1)];
+  if (next) next.focus();
+  else document.getElementById("jobs-list")?.focus();
+}
+
 function renderJobDetail(view: JobRowView | undefined) {
   const detail = document.getElementById("jobs-detail");
   detail?.classList.toggle("hidden", !view);
@@ -2430,20 +2621,15 @@ function renderJobDetail(view: JobRowView | undefined) {
   const label = document.getElementById("jobs-checklist-label");
   if (label) label.textContent = `Checklist · ${view.done} / ${view.total} items`;
 
+  // An edit or confirmation whose item is gone from the file (or from view) is dropped
+  const sameItem = (state: JobsItemRef | null) => !!state && state.slug === view.job.slug
+    && view.job.items.some(item => item.line === state.line && item.text === state.text);
+  if (jobsItemEdit && !sameItem(jobsItemEdit)) jobsItemEdit = null;
+  if (jobsItemConfirm && !sameItem(jobsItemConfirm)) jobsItemConfirm = null;
   const checklist = document.getElementById("jobs-checklist");
   checklist?.replaceChildren(...(view.job.items.length === 0
     ? [jobsEl("span", "jobs-muted", "No items yet. Add the first one below.")]
-    : view.job.items.map((item, index) => {
-      const row = jobsEl("label", item.done ? "jobs-check-row done" : "jobs-check-row");
-      const box = jobsEl("input", "jobs-check");
-      box.type = "checkbox";
-      box.checked = item.done;
-      box.disabled = jobsItemBusy;
-      box.dataset.jobsFocus = `item:${view.job.slug}:${index}`;
-      box.addEventListener("change", () => { void toggleJobsItem(view.job.slug, item.text, box.checked, item.line); });
-      row.append(box, jobsEl("span", "jobs-check-text", item.text));
-      return row;
-    })));
+    : view.job.items.map((item, index) => buildJobsCheckRow(view, item, index))));
 
   // Notes are agent-written text: shown as plain text only.
   const notes = document.getElementById("jobs-notes");
@@ -2567,6 +2753,8 @@ function closeJobs(): void {
   jobsModal()?.classList.add("hidden");
   hideJobsNewTitle();
   hideJobsDeleteConfirm();
+  jobsItemEdit = null;
+  jobsItemConfirm = null;
   jobsReturnFocus?.focus();
   jobsReturnFocus = null;
 }
