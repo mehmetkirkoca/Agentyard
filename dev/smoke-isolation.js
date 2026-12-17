@@ -1351,6 +1351,11 @@ async function checkJobs(cdp, results, home, created) {
   const storedFilters = async () => JSON.parse(await cdp.evaluate(`localStorage.getItem("jobsFilters")`) ?? "null");
   const allRows = await shownRows();
   results.check("three jobs are listed before filtering", allRows.length === 3, allRows);
+  const fullTitles = {[slug]: title, [handSlug]: handTitle, "ikinci-is": "İkinci iş"};
+  const firstName = `${modalRow(allRows[0])}?.querySelector(".jobs-name")`;
+  const firstTooltip = await cdp.evaluate(`${firstName}?.getAttribute("title") ?? null`);
+  results.check("the first row's title element carries the job's full title as its tooltip",
+    !!fullTitles[allRows[0]] && firstTooltip === fullTitles[allRows[0]] && await text(firstName) === fullTitles[allRows[0]], {row: allRows[0], tooltip: firstTooltip});
   // SMOKE_JOBS_SCREENSHOT=<file.png> saves a picture of the Jobs list here, for visual checks
   if (process.env.SMOKE_JOBS_SCREENSHOT) {
     const shot = await cdp.send("Page.captureScreenshot", {format: "png"});

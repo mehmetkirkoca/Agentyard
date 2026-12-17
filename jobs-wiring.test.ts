@@ -733,6 +733,29 @@ describe("Jobs list layout and view toggle", () => {
   });
 });
 
+describe("Jobs full-title tooltips", () => {
+  const fn = (name: string) => {
+    const block = jobsBlock();
+    const start = block.indexOf(`function ${name}(`);
+    return start < 0 ? "" : block.slice(start, block.indexOf("\n}\n", start));
+  };
+
+  it("gives truncated text its full text as the title, set as a property", () => {
+    const helper = fn("jobsTruncated");
+    expect(helper).toMatch(/el\.title = text;/);
+    expect(helper).not.toContain("innerHTML");
+  });
+
+  it("uses it for the list title and Next item, the card title and Next line, and the sidebar name", () => {
+    expect(fn("buildJobRow")).toContain('jobsTruncated("jobs-name", view.job.title)');
+    expect(fn("buildJobRow")).toContain('jobsTruncated("jobs-next", view.next)');
+    expect(fn("buildJobCard")).toContain('jobsTruncated("jobs-name", view.job.title)');
+    expect(fn("buildJobCard")).toContain("next.title = view.next;");
+    const sidebar = source.slice(source.indexOf("// Jobs sidebar section"), source.indexOf("// End of Jobs sidebar section"));
+    expect(sidebar).toMatch(/label\.textContent = job\.title;\s*label\.title = job\.title;/);
+  });
+});
+
 describe("Jobs sidebar section wiring", () => {
   const sidebarBlock = () => {
     const start = source.indexOf("// Jobs sidebar section");

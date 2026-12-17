@@ -2413,6 +2413,14 @@ function jobPriorityBadge(priority: JobPriority | null, compact = false): HTMLEl
   return badge;
 }
 
+// Text that may be cut off with an ellipsis, with the full text as its tooltip; rebuilt on every
+// render, so a renamed job shows its new title
+function jobsTruncated(className: string, text: string): HTMLElement {
+  const el = jobsEl("span", className, text);
+  el.title = text;
+  return el;
+}
+
 function jobTagClass(label: string): string {
   return `jobs-tag jobs-tag-${label.toLowerCase().replace(/\s+/g, "-")}`;
 }
@@ -2475,7 +2483,7 @@ function buildJobRow(view: JobRowView, position: number): HTMLElement {
   row.setAttribute("aria-pressed", String(view.job.slug === jobsSelectedSlug));
 
   const name = jobsEl("span", "jobs-row-name");
-  name.append(jobsEl("span", "jobs-name", view.job.title), jobsEl("span", jobTagClass(view.label), view.label));
+  name.append(jobsTruncated("jobs-name", view.job.title), jobsEl("span", jobTagClass(view.label), view.label));
 
   const progress = jobsEl("span", "jobs-progress");
   progress.append(jobBar(view), jobsEl("span", "jobs-pct", `${view.pct}%`), jobsEl("span", "jobs-count", `${view.done}/${view.total}`));
@@ -2486,7 +2494,7 @@ function buildJobRow(view: JobRowView, position: number): HTMLElement {
   const priority = jobsEl("span", "jobs-row-priority");
   priority.append(jobPriorityBadge(view.job.priority));
 
-  row.append(jobsEl("span", "jobs-row-num", String(position)), name, priority, progress, jobsEl("span", "jobs-next", view.next), dots);
+  row.append(jobsEl("span", "jobs-row-num", String(position)), name, priority, progress, jobsTruncated("jobs-next", view.next), dots);
   row.addEventListener("click", () => selectJob(view.job.slug));
   attachJobDrag(row, view.job.slug);
   return row;
@@ -2502,12 +2510,13 @@ function buildJobCard(view: JobRowView, position: number): HTMLElement {
   card.setAttribute("aria-pressed", String(view.job.slug === jobsSelectedSlug));
 
   const head = jobsEl("span", "jobs-card-head");
-  head.append(jobsEl("span", "jobs-card-num", String(position)), jobsEl("span", "jobs-name", view.job.title), jobPriorityBadge(view.job.priority), jobsEl("span", jobTagClass(view.label), view.label));
+  head.append(jobsEl("span", "jobs-card-num", String(position)), jobsTruncated("jobs-name", view.job.title), jobPriorityBadge(view.job.priority), jobsEl("span", jobTagClass(view.label), view.label));
 
   const progress = jobsEl("span", "jobs-progress");
   progress.append(jobBar(view), jobsEl("span", "jobs-pct", `${view.pct}%`));
 
   const next = jobsEl("span", "jobs-next");
+  next.title = view.next;
   next.append(jobsEl("span", "jobs-muted", "Next: "), document.createTextNode(view.next));
 
   const chips = jobsEl("span", "jobs-card-sessions");
@@ -3402,6 +3411,7 @@ function renderSidebarJobs(): void {
     const label = document.createElement("span");
     label.className = "truncate";
     label.textContent = job.title;
+    label.title = job.title;
     const pct = document.createElement("span");
     pct.className = "sidebar-job-pct";
     pct.textContent = `${jobProgress(job.items).pct}%`;
