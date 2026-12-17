@@ -2352,6 +2352,7 @@ body {
   }
 
   .jobs-new-title.hidden,
+  .jobs-sort-hint.hidden,
   .jobs-detail.hidden {
     display: none;
   }
@@ -2485,6 +2486,37 @@ body {
   .jobs-tag-done { color: #3fb950; }
   .jobs-tag-running { color: var(--vsc-info); }
   .jobs-tag-unseen { color: var(--vsc-fg); }
+
+  .jobs-sort-btn {
+    @apply inline-flex items-center;
+    gap: 4px;
+    padding: 0;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  .jobs-sort-btn:hover,
+  .jobs-sort-btn.active {
+    color: var(--vsc-fg-strong);
+  }
+
+  .jobs-sort-btn:focus-visible {
+    outline: 1px solid var(--vsc-focus);
+    outline-offset: 2px;
+  }
+
+  .jobs-sort-arrow {
+    font-size: 9px;
+  }
+
+  .jobs-sort-hint {
+    color: var(--vsc-warning);
+  }
 
   .jobs-priority {
     @apply flex-none;

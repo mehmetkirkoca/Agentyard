@@ -184,6 +184,52 @@ export function jobSlug(title: string): string {
   return slugify(title) || "job";
 }
 
+export type JobSortKey = "job" | "priority" | "progress" | "sessions";
+export interface JobSort { key: JobSortKey; dir: "asc" | "desc" }
+export interface JobSortFields { title: string; priority: JobPriority | null; pct: number; urgency: number }
+const JOB_SORT_KEYS: readonly JobSortKey[] = ["job", "priority", "progress", "sessions"];
+const PRIORITY_RANK: Record<JobPriority, number> = {high: 0, medium: 1, low: 2};
+
+// The precedence jobLabel uses for sessions: 0 needs approval, 1 running, 2 unseen, 3 anything else.
+export function sessionUrgency(statuses: (SessionStatus | undefined)[]): number {
+  if (statuses.includes(SessionStatus.WAITING)) return 0;
+  if (statuses.includes(SessionStatus.RUNNING)) return 1;
+  if (statuses.includes(SessionStatus.DONE)) return 2;
+  return 3;
+}
+
+function compareJobs(a: JobSortFields, b: JobSortFields, key: JobSortKey): number {
+  if (key === "job") return a.title.localeCompare(b.title, "tr");
+  if (key === "priority") return (a.priority ? PRIORITY_RANK[a.priority] : 3) - (b.priority ? PRIORITY_RANK[b.priority] : 3);
+  if (key === "progress") return a.pct - b.pct;
+  return a.urgency - b.urgency;
+}
+
+// A sorted copy; the sort is stable, so ties keep the order they came in (the manual order).
+export function sortJobs<T extends JobSortFields>(items: T[], sort: JobSort | null): T[] {
+  if (!sort) return [...items];
+  const sign = sort.dir === "asc" ? 1 : -1;
+  return [...items].sort((a, b) => sign * compareJobs(a, b, sort.key));
+}
+
+// A header click: ascending, then descending, then back to the manual order.
+export function nextJobSort(current: JobSort | null, key: JobSortKey): JobSort | null {
+  if (!current || current.key !== key) return {key, dir: "asc"};
+  return current.dir === "asc" ? {key, dir: "desc"} : null;
+}
+
+export function parseJobSort(raw: string | null): JobSort | null {
+  try {
+    const v: unknown = JSON.parse(raw ?? "null");
+    if (!v || typeof v !== "object") return null;
+    const {key, dir} = v as {key?: unknown; dir?: unknown};
+    if (!(JOB_SORT_KEYS as readonly unknown[]).includes(key) || (dir !== "asc" && dir !== "desc")) return null;
+    return {key: key as JobSortKey, dir};
+  } catch {
+    return null;
+  }
+}
+
 // New slugs first (in their given order), then the stored order minus slugs that no longer exist.
 export function mergeOrder(stored: string[], slugs: string[]): string[] {
   const known = new Set(stored);

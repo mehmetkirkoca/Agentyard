@@ -1,7 +1,8 @@
 import {SessionStatus} from "./types";
 import {
   addItem, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
-  mergeOrder, moveInOrder, parseJob, setItemDone, setPriority, setSessions, JobItem,
+  mergeOrder, moveInOrder, nextJobSort, parseJob, parseJobSort, sessionUrgency, setItemDone, setPriority, setSessions,
+  sortJobs, JobItem, JobSortFields,
 } from "./jobs-model";
 
 const SAMPLE = [
@@ -262,3 +263,59 @@ describe("setPriority", () => {
   });
 });
 
+describe("job sorting", () => {
+  type Row = JobSortFields & {id: string};
+  const row = (id: string, f: Partial<JobSortFields>): Row => ({id, title: id, priority: null, pct: 0, urgency: 3, ...f});
+  const ids = (rows: Row[]) => rows.map(r => r.id);
+  const rows: Row[] = [
+    row("a", {title: "Şeker", priority: "low", pct: 50, urgency: 2}),
+    row("b", {title: "Çay", priority: null, pct: 10, urgency: 3}),
+    row("c", {title: "Zeytin", priority: "high", pct: 90, urgency: 0}),
+    row("d", {title: "Ayva", priority: "medium", pct: 50, urgency: 1}),
+    row("e", {title: "İncir", priority: "high", pct: 0, urgency: 3}),
+  ];
+
+  it("keeps the manual order without a sort", () => {
+    expect(ids(sortJobs(rows, null))).toEqual(["a", "b", "c", "d", "e"]);
+  });
+  it("sorts titles with Turkish collation", () => {
+    expect(ids(sortJobs(rows, {key: "job", dir: "asc"}))).toEqual(["d", "b", "e", "a", "c"]);
+    expect(ids(sortJobs(rows, {key: "job", dir: "desc"}))).toEqual(["c", "a", "e", "b", "d"]);
+  });
+  it("sorts priority high first ascending, ties in manual order", () => {
+    expect(ids(sortJobs(rows, {key: "priority", dir: "asc"}))).toEqual(["c", "e", "d", "a", "b"]);
+    expect(ids(sortJobs(rows, {key: "priority", dir: "desc"}))).toEqual(["b", "a", "d", "c", "e"]);
+  });
+  it("sorts progress low first ascending, ties in manual order", () => {
+    expect(ids(sortJobs(rows, {key: "progress", dir: "asc"}))).toEqual(["e", "b", "a", "d", "c"]);
+    expect(ids(sortJobs(rows, {key: "progress", dir: "desc"}))).toEqual(["c", "a", "d", "b", "e"]);
+  });
+  it("sorts sessions most urgent first ascending", () => {
+    expect(ids(sortJobs(rows, {key: "sessions", dir: "asc"}))).toEqual(["c", "d", "a", "b", "e"]);
+    expect(ids(sortJobs(rows, {key: "sessions", dir: "desc"}))).toEqual(["b", "e", "a", "d", "c"]);
+  });
+  it("does not change the input array", () => {
+    const copy = [...rows];
+    sortJobs(rows, {key: "job", dir: "asc"});
+    expect(rows).toEqual(copy);
+  });
+  it("ranks session urgency like the row labels: approval, running, unseen, then the rest", () => {
+    expect(sessionUrgency([SessionStatus.RUNNING, SessionStatus.WAITING])).toBe(0);
+    expect(sessionUrgency([SessionStatus.DONE, SessionStatus.RUNNING])).toBe(1);
+    expect(sessionUrgency([undefined, SessionStatus.DONE])).toBe(2);
+    expect(sessionUrgency([undefined])).toBe(3);
+    expect(sessionUrgency([])).toBe(3);
+  });
+  it("cycles ascending → descending → off, and starts ascending on another column", () => {
+    expect(nextJobSort(null, "priority")).toEqual({key: "priority", dir: "asc"});
+    expect(nextJobSort({key: "priority", dir: "asc"}, "priority")).toEqual({key: "priority", dir: "desc"});
+    expect(nextJobSort({key: "priority", dir: "desc"}, "priority")).toBeNull();
+    expect(nextJobSort({key: "priority", dir: "desc"}, "job")).toEqual({key: "job", dir: "asc"});
+  });
+  it("reads a stored sort and treats anything malformed as none", () => {
+    expect(parseJobSort('{"key":"progress","dir":"desc"}')).toEqual({key: "progress", dir: "desc"});
+    for (const bad of [null, "", "x", "[]", "null", '{"key":"next","dir":"asc"}', '{"key":"job","dir":"up"}', '{"key":"job"}']) {
+      expect(parseJobSort(bad)).toBeNull();
+    }
+  });
+});

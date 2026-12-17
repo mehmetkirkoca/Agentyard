@@ -8,8 +8,8 @@ import {Note, noteTitle} from "./notes-model";
 import {LEARN_STATUSES, LearnStatus, parseConcept, setConceptStatus, STATUS_LABEL, STATUS_MARK, toggleCheckbox} from "./learn-model";
 // Types only: erased by esbuild, so none of learn-store's fs code reaches the renderer bundle
 import type {LearnSaveResult, LearnTopic} from "./learn-store";
-import {jobLabel, jobProgress, mergeOrder, moveInOrder} from "./jobs-model";
-import type {JobPriority} from "./jobs-model";
+import {jobLabel, jobProgress, mergeOrder, moveInOrder, nextJobSort, parseJobSort, sessionUrgency, sortJobs} from "./jobs-model";
+import type {JobPriority, JobSort, JobSortKey} from "./jobs-model";
 import type {JobSummary} from "./jobs-store";
 import {learnPreviewMode, renderLearnMarkdown} from "./learn-preview";
 import {fileKey, mergeFiles, rankFiles} from "./fuzzy-match";
@@ -2130,12 +2130,17 @@ learnModal()?.addEventListener("mousedown", (e) => {
 // written by the reordering code.
 const JOBS_ORDER_KEY = "jobsOrder";
 const JOBS_VIEW_KEY = "jobsView";
+const JOBS_SORT_KEY = "jobsSort";
+const JOB_SORT_LABEL: Record<JobSortKey, string> = {job: "Job", priority: "Priority", progress: "Progress", sessions: "Sessions"};
 
 type JobsFilter = "active" | "waiting" | "done" | "all";
 type JobsView = "list" | "cards";
 
 interface JobRowView {
   job: JobSummary;
+  title: string;
+  priority: JobPriority | null;
+  urgency: number;
   done: number;
   total: number;
   pct: number;
@@ -2165,6 +2170,8 @@ let jobsData: JobSummary[] = [];
 let jobsSelectedSlug: string | null = null;
 let jobsFilter: JobsFilter = "active";
 let jobsView: JobsView = localStorage.getItem(JOBS_VIEW_KEY) === "cards" ? "cards" : "list";
+// A column sort (list and cards); null is the manual order, which drag-and-drop and Alt+arrows edit
+let jobsSort: JobSort | null = parseJobSort(localStorage.getItem(JOBS_SORT_KEY));
 let jobsOpening = false;
 let jobsPendingSlug: string | undefined;
 let jobsCreating = false;
@@ -2209,6 +2216,9 @@ function jobRowView(job: JobSummary): JobRowView {
   const nextItem = job.items.find(item => !item.done);
   return {
     job, done, total, pct,
+    title: job.title,
+    priority: job.priority,
+    urgency: sessionUrgency(statuses),
     complete: total > 0 && done === total,
     waiting: statuses.includes(SessionStatus.WAITING),
     label: jobLabel(job.items, statuses),
@@ -2223,12 +2233,13 @@ function jobMatchesFilter(view: JobRowView, filter: JobsFilter): boolean {
   return true;
 }
 
+// The manual order, re-sorted by the active column sort (ties keep the manual order)
 function orderedJobViews(): JobRowView[] {
   const bySlug = new Map(jobsData.map(job => [job.slug, job]));
-  return jobsOrder().flatMap(slug => {
+  return sortJobs(jobsOrder().flatMap(slug => {
     const job = bySlug.get(slug);
     return job ? [jobRowView(job)] : [];
-  });
+  }), jobsSort);
 }
 
 function jobsEl<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
@@ -2270,6 +2281,33 @@ function jobSessionDot(id: string): HTMLElement {
   const name = sessions.get(id)?.name ?? id;
   dot.title = `${name}: ${JOB_SESSION_STATUS_TEXT[cls] ?? ""}`;
   return dot;
+}
+
+// A list header cell whose button cycles ascending → descending → manual order
+function buildJobsSortHeader(key: JobSortKey, label: string, className = ""): HTMLElement {
+  const cell = jobsEl("span", className);
+  cell.setAttribute("role", "columnheader");
+  const active = jobsSort?.key === key ? jobsSort.dir : null;
+  cell.setAttribute("aria-sort", active === "asc" ? "ascending" : active === "desc" ? "descending" : "none");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = active ? "jobs-sort-btn active" : "jobs-sort-btn";
+  button.dataset.jobsFocus = `sort:${key}`;
+  button.title = `Sort by ${label}`;
+  button.append(document.createTextNode(label));
+  if (active) button.append(jobsEl("span", "jobs-sort-arrow", active === "asc" ? "▲" : "▼"));
+  button.addEventListener("click", () => {
+    setJobsSort(nextJobSort(jobsSort, key));
+  });
+  cell.append(button);
+  return cell;
+}
+
+function setJobsSort(sort: JobSort | null) {
+  jobsSort = sort;
+  if (sort) localStorage.setItem(JOBS_SORT_KEY, JSON.stringify(sort));
+  else localStorage.removeItem(JOBS_SORT_KEY);
+  renderJobs();
 }
 
 function selectJob(slug: string) {
@@ -2443,11 +2481,22 @@ function renderJobs() {
     list.classList.toggle("jobs-list-rows", jobsView === "list");
     if (jobsView === "list" && visible.length > 0) {
       const head = jobsEl("div", "jobs-row jobs-row-head");
-      head.append(jobsEl("span", "", "Job"), jobsEl("span", "", "Priority"), jobsEl("span", "", "Progress"), jobsEl("span", "", "Next item"), jobsEl("span", "jobs-row-dots", "Sessions"));
+      head.append(
+        buildJobsSortHeader("job", "Job"),
+        buildJobsSortHeader("priority", "Priority"),
+        buildJobsSortHeader("progress", "Progress"),
+        jobsEl("span", "", "Next item"),
+        buildJobsSortHeader("sessions", "Sessions", "jobs-row-dots"),
+      );
       list.replaceChildren(head, ...visible.map(buildJobRow));
     } else {
       list.replaceChildren(...visible.map(buildJobCard));
     }
+  }
+  const sortHint = document.getElementById("jobs-sort-hint");
+  if (sortHint) {
+    sortHint.textContent = jobsSort ? `Sorted by ${JOB_SORT_LABEL[jobsSort.key]} — click the header again for manual order` : "";
+    sortHint.classList.toggle("hidden", !jobsSort);
   }
   const empty = document.getElementById("jobs-empty");
   if (empty) {
@@ -2684,6 +2733,8 @@ document.addEventListener("dragend", resetJobsDrag);
 document.addEventListener("drop", resetJobsDrag);
 
 function attachJobDrag(el: HTMLElement, slug: string) {
+  // A column sort shows an order the drop could not express: rows are not draggable then
+  if (jobsSort) return;
   el.draggable = true;
   el.addEventListener("dragstart", (e) => {
     jobsDragSlug = slug;
@@ -2743,6 +2794,7 @@ function openMostRecentJobSession(slug: string) {
 function onJobsListKeydown(e: KeyboardEvent) {
   const target = e.target;
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+  if (target instanceof HTMLElement && target.closest(".jobs-row-head")) return;
   if (e.ctrlKey || e.metaKey || e.shiftKey) return;
   const visible = orderedJobViews().filter(view => jobMatchesFilter(view, jobsFilter)).map(view => view.job.slug);
   const cards = jobsView === "cards";
@@ -2762,6 +2814,7 @@ function onJobsListKeydown(e: KeyboardEvent) {
     const neighbour = visible[index + step];
     if (!neighbour) return;
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      if (jobsSort) return;
       saveJobsOrder(moveInOrder(jobsOrder(), visible[index], neighbour));
     } else if (e.altKey) {
       return;

@@ -1208,6 +1208,62 @@ async function checkJobs(cdp, results, home, created) {
   fs.writeFileSync(path.join(jobsDir, `${slug}.md`), readJob(slug).replace(/^priority: Low$/m, "priority: high"));
   await settle(async () => await cdp.evaluate(`${prioritySelect}.value`) === "high", "priority back to high");
 
+  // ---- Column sort: Priority puts the high job first and saves jobsSort; Alt+↓ and dragging are off
+  // while sorted; clicking on (Enter on the header button included) gets back to the manual order
+  const rowsSelector = "#jobs-list .jobs-row[data-slug]";
+  const sortButton = (key) => `document.querySelector(${JSON.stringify(`#jobs-list .jobs-row-head [data-jobs-focus="sort:${key}"]`)})`;
+  const storedSort = async () => JSON.parse(await cdp.evaluate(`localStorage.getItem("jobsSort")`) ?? "null");
+  const manual = await rowSlugs(rowsSelector);
+  const orderBeforeSort = await storedOrder();
+  // The second job in the manual order gets High, the first Low, so sorting must swap them
+  const setPriorityLine = (s, value) => {
+    const content = readJob(s);
+    fs.writeFileSync(path.join(jobsDir, `${s}.md`), /^priority: .*$/m.test(content)
+      ? content.replace(/^priority: .*$/m, `priority: ${value}`) : content.replace(/^sessions: (.*)$/m, `sessions: $1\npriority: ${value}`));
+  };
+  if (manual.length === 2) {
+    setPriorityLine(manual[0], "low");
+    setPriorityLine(manual[1], "high");
+  }
+  const prioritiesShown = await settle(async () => await text(`${modalRow(manual[1])}?.querySelector(".jobs-priority")`) === "High"
+    && await text(`${modalRow(manual[0])}?.querySelector(".jobs-priority")`) === "Low", "Low and High badges in manual order");
+  results.check("before sorting, the manual order shows Low then High", manual.length === 2 && !!prioritiesShown && JSON.stringify(await rowSlugs(rowsSelector)) === JSON.stringify(manual), manual);
+  await click(sortButton("priority"), "the Priority header");
+  const sortedAsc = await settle(async () => JSON.stringify(await rowSlugs(rowsSelector)) === JSON.stringify([manual[1], manual[0]])
+    && JSON.stringify(await storedSort()) === JSON.stringify({key: "priority", dir: "asc"}), "the list sorted by priority");
+  results.check("clicking Priority sorts high first, shows ▲ and aria-sort, and saves jobsSort", !!sortedAsc
+    && await text(sortButton("priority")) === "Priority▲"
+    && await cdp.evaluate(`${sortButton("priority")}.parentElement.getAttribute("aria-sort")`) === "ascending",
+  {rows: await rowSlugs(rowsSelector), jobsSort: await storedSort(), header: await text(sortButton("priority"))});
+  results.check("the footer says the list is sorted by Priority and rows are not draggable",
+    await text(byId("jobs-sort-hint")) === "Sorted by Priority — click the header again for manual order"
+    && await cdp.evaluate(`[...document.querySelectorAll(${JSON.stringify(rowsSelector)})].every(r => !r.draggable)`),
+  {hint: await text(byId("jobs-sort-hint"))});
+  await click(modalRow(manual[1]), "the sorted first row");
+  await settle(() => cdp.evaluate(`document.activeElement === ${modalRow(manual[1])}`), "the sorted first row focused");
+  await press("ArrowDown", "ArrowDown", 40, 1); // Alt
+  await sleep(400);
+  results.check("Alt+↓ does nothing while sorted (rows and jobsOrder unchanged)",
+    JSON.stringify(await rowSlugs(rowsSelector)) === JSON.stringify([manual[1], manual[0]]) && JSON.stringify(await storedOrder()) === JSON.stringify(orderBeforeSort),
+    {rows: await rowSlugs(rowsSelector), jobsOrder: await storedOrder()});
+  await press("ArrowDown", "ArrowDown", 40);
+  results.check("plain ↓ still moves the selection along the sorted order",
+    !!await settle(() => cdp.evaluate(`document.activeElement === ${modalRow(manual[0])}`), "the second sorted row selected"));
+  await click(sortButton("priority"), "the Priority header again");
+  const sortedDesc = await settle(async () => JSON.stringify(await storedSort()) === JSON.stringify({key: "priority", dir: "desc"})
+    && await text(sortButton("priority")) === "Priority▼", "the descending sort");
+  results.check("a second click sorts descending (▼)", !!sortedDesc, {jobsSort: await storedSort()});
+  await cdp.evaluate(`${sortButton("priority")}.focus()`);
+  // A button activates on the Enter keypress, which only a char event produces
+  await keyEvent("rawKeyDown", "Enter", "Enter", 13, 0);
+  await cdp.send("Input.dispatchKeyEvent", {type: "char", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13});
+  await keyEvent("keyUp", "Enter", "Enter", 13, 0);
+  const manualBack = await settle(async () => await storedSort() === null && JSON.stringify(await rowSlugs(rowsSelector)) === JSON.stringify(manual)
+    && await cdp.evaluate(`${byId("jobs-sort-hint")}.classList.contains("hidden")`), "the manual order back");
+  results.check("Enter on the header button turns the sort off: manual order, no jobsSort, no hint, rows draggable", !!manualBack
+    && await cdp.evaluate(`[...document.querySelectorAll(${JSON.stringify(rowsSelector)})].every(r => r.draggable)`) && await isOpen(),
+  {rows: await rowSlugs(rowsSelector), jobsSort: await storedSort(), open: await isOpen()});
+
   // ---- A hand-made file whose name is not a slug is listed; ticking the second of two equal items flips that line
   const handSlug = "HBY-347";
   const handTitle = "HBY-347 hand-made";

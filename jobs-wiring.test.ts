@@ -292,6 +292,70 @@ describe("Jobs priority wiring", () => {
   });
 });
 
+describe("Jobs column sort wiring", () => {
+  const fn = (name: string) => {
+    const block = jobsBlock();
+    const start = block.indexOf(`function ${name}(`);
+    return start < 0 ? "" : block.slice(start, block.indexOf("\n}\n", start));
+  };
+
+  it("imports the sort helpers from jobs-model", () => {
+    expect(source).toMatch(/import \{[^}]*\bnextJobSort\b[^}]*\bparseJobSort\b[^}]*\bsessionUrgency\b[^}]*\bsortJobs\b[^}]*\} from "\.\/jobs-model"/);
+  });
+
+  it("reads and writes the sort as localStorage jobsSort, removing it when off", () => {
+    const block = jobsBlock();
+    expect(block).toContain('const JOBS_SORT_KEY = "jobsSort";');
+    expect(block).toMatch(/let jobsSort: JobSort \| null = parseJobSort\(localStorage\.getItem\(JOBS_SORT_KEY\)\)/);
+    const set = fn("setJobsSort");
+    expect(set).toMatch(/localStorage\.setItem\(JOBS_SORT_KEY, JSON\.stringify\(/);
+    expect(set).toMatch(/localStorage\.removeItem\(JOBS_SORT_KEY\)/);
+    expect(set).toContain("renderJobs()");
+  });
+
+  it("sorts the list and the cards through orderedJobViews, not the sidebar", () => {
+    expect(fn("orderedJobViews")).toMatch(/return sortJobs\([\s\S]*\), jobsSort\);$/);
+    const sidebar = source.slice(source.indexOf("// Jobs sidebar section"), source.indexOf("// End of Jobs sidebar section"));
+    expect(sidebar).not.toContain("jobsSort");
+    expect(sidebar).not.toContain("orderedJobViews");
+    expect(fn("jobRowView")).toMatch(/urgency: sessionUrgency\(statuses\)/);
+  });
+
+  it("makes Job, Priority, Progress and Sessions header buttons that cycle the sort, with ▲/▼ and aria-sort", () => {
+    const head = fn("buildJobsSortHeader");
+    expect(head).toContain('document.createElement("button")');
+    expect(head).toMatch(/\.type = "button"/);
+    expect(head).toMatch(/addEventListener\("click", \(\) => \{?\s*setJobsSort\(nextJobSort\(jobsSort, key\)\)/);
+    expect(head).toMatch(/setAttribute\("aria-sort", /);
+    expect(head).toContain('"ascending"');
+    expect(head).toContain('"descending"');
+    expect(head).toContain('"▲"');
+    expect(head).toContain('"▼"');
+    expect(head).not.toContain("innerHTML");
+    const render = fn("renderJobs");
+    for (const [key, label] of [["job", "Job"], ["priority", "Priority"], ["progress", "Progress"], ["sessions", "Sessions"]]) {
+      expect(render).toContain(`buildJobsSortHeader("${key}", "${label}"`);
+    }
+    expect(render).toContain('jobsEl("span", "", "Next item")');
+  });
+
+  it("leaves header buttons to their own Enter / Space", () => {
+    expect(fn("onJobsListKeydown")).toMatch(/closest\("\.jobs-row-head"\)\) return;/);
+  });
+
+  it("turns drag-and-drop and Alt+arrows off while sorted", () => {
+    expect(fn("attachJobDrag")).toMatch(/^function attachJobDrag\([^)]*\) \{\s*\/\/[^\n]*\n\s*if \(jobsSort\) return;/);
+    expect(fn("onJobsListKeydown")).toMatch(/e\.altKey && \(e\.key === "ArrowUp" \|\| e\.key === "ArrowDown"\)\) \{\s*if \(jobsSort\) return;/);
+  });
+
+  it("shows the sorted-by hint in the footer", () => {
+    expect(html).toMatch(/<div class="jobs-footer">[\s\S]*<span id="jobs-sort-hint" class="jobs-sort-hint hidden"><\/span>/);
+    expect(fn("renderJobs")).toContain("`Sorted by ${JOB_SORT_LABEL[jobsSort.key]} — click the header again for manual order`");
+    expect(fn("renderJobs")).toMatch(/jobs-sort-hint[\s\S]{0,300}classList\.toggle\("hidden", !jobsSort\)/);
+    expect(css).toMatch(/\.jobs-sort-btn \{/);
+  });
+});
+
 describe("Jobs sidebar section wiring", () => {
   const sidebarBlock = () => {
     const start = source.indexOf("// Jobs sidebar section");
