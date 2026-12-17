@@ -3,6 +3,7 @@ import {
   addItem, editItem, removeItem, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
   mergeOrder, moveInOrder, nextJobSort, parseJob, parseJobSort, sessionUrgency, setItemDone, setPriority, setSessions,
   sortJobs, JobItem, JobSortFields,
+  jobFiltersActive, jobMatchesFilters, jobSearchTerms, parseJobFilters, sessionChip, JobFilterFields,
 } from "./jobs-model";
 
 const SAMPLE = [
@@ -375,5 +376,86 @@ describe("removeItem", () => {
     expect(removeItem(SAMPLE, 9, "Other")).toBeNull();
     expect(removeItem(SAMPLE, 12, "not an item")).toBeNull();
     expect(removeItem(SAMPLE, -1, "x")).toBeNull();
+  });
+});
+
+describe("job filters", () => {
+  const job = (f: Partial<JobFilterFields>): JobFilterFields => ({
+    title: "T", items: [], notes: "", priority: null, sessionStates: [], ...f,
+  });
+  const none = {text: "", priority: [], status: []};
+  const items = (...texts: string[]) => texts.map((text, line) => ({text, done: false, line}));
+
+  it("lets everything through without filters", () => {
+    expect(jobMatchesFilters(job({}), none)).toBe(true);
+    expect(jobFiltersActive(none)).toBe(false);
+    expect(jobFiltersActive({...none, text: "   "})).toBe(false);
+    expect(jobFiltersActive({...none, text: "a"})).toBe(true);
+    expect(jobFiltersActive({...none, priority: ["none"]})).toBe(true);
+    expect(jobFiltersActive({...none, status: ["running"]})).toBe(true);
+  });
+
+  it("needs every term to match the title, an item or the notes", () => {
+    const j = job({title: "Payment bug", items: items("Write the fix"), notes: "Rounding in currency"});
+    expect(jobMatchesFilters(j, {...none, text: "payment"})).toBe(true);
+    expect(jobMatchesFilters(j, {...none, text: "FIX"})).toBe(true);
+    expect(jobMatchesFilters(j, {...none, text: "rounding"})).toBe(true);
+    expect(jobMatchesFilters(j, {...none, text: "  payment   fix  currency "})).toBe(true);
+    expect(jobMatchesFilters(j, {...none, text: "payment missing"})).toBe(false);
+  });
+
+  it("lowers with Turkish rules and treats I / ı / İ / i alike", () => {
+    expect(jobSearchTerms("  İstanbul  ILIK ")).toEqual(["istanbul", "ilik"]);
+    expect(jobMatchesFilters(job({title: "İstanbul ofisi"}), {...none, text: "istanbul"})).toBe(true);
+    expect(jobMatchesFilters(job({title: "istanbul"}), {...none, text: "İSTANBUL"})).toBe(true);
+    expect(jobMatchesFilters(job({title: "ILIK SU"}), {...none, text: "ılık"})).toBe(true);
+    expect(jobMatchesFilters(job({title: "Fix ISSUE"}), {...none, text: "issue"})).toBe(true);
+    expect(jobMatchesFilters(job({items: items("Şeker ÇAY")}), {...none, text: "çay şeker"})).toBe(true);
+  });
+
+  it("filters by priority chips, None meaning no priority", () => {
+    const f = (priority: JobFilterFields["priority"], chips: ("high" | "medium" | "low" | "none")[]) =>
+      jobMatchesFilters(job({priority}), {...none, priority: chips});
+    expect(f("high", ["high"])).toBe(true);
+    expect(f("low", ["high", "medium"])).toBe(false);
+    expect(f(null, ["none"])).toBe(true);
+    expect(f(null, ["high"])).toBe(false);
+    expect(f("medium", ["none", "medium"])).toBe(true);
+  });
+
+  it("filters by status chips: any linked live session with that status; No session means none linked", () => {
+    const f = (sessionStates: JobFilterFields["sessionStates"], chips: ("waiting" | "running" | "unseen" | "paused" | "none")[]) =>
+      jobMatchesFilters(job({sessionStates}), {...none, status: chips});
+    expect(f(["running", "waiting"], ["waiting"])).toBe(true);
+    expect(f(["running", "paused"], ["paused"])).toBe(true);
+    expect(f(["unseen"], ["running", "unseen"])).toBe(true);
+    expect(f(["running"], ["paused"])).toBe(false);
+    expect(f([], ["none"])).toBe(true);
+    expect(f([], ["paused"])).toBe(false);
+    expect(f(["paused"], ["none"])).toBe(false);
+  });
+
+  it("combines text, priority and status with AND", () => {
+    const j = job({title: "Deploy", priority: "high", sessionStates: ["running"]});
+    expect(jobMatchesFilters(j, {text: "deploy", priority: ["high"], status: ["running"]})).toBe(true);
+    expect(jobMatchesFilters(j, {text: "deploy", priority: ["low"], status: ["running"]})).toBe(false);
+    expect(jobMatchesFilters(j, {text: "deploy", priority: ["high"], status: ["none"]})).toBe(false);
+    expect(jobMatchesFilters(j, {text: "other", priority: ["high"], status: ["running"]})).toBe(false);
+  });
+
+  it("maps a session status to its chip like the row label does", () => {
+    expect(sessionChip(SessionStatus.WAITING)).toBe("waiting");
+    expect(sessionChip(SessionStatus.RUNNING)).toBe("running");
+    expect(sessionChip(SessionStatus.DONE)).toBe("unseen");
+    expect(sessionChip(undefined)).toBe("paused");
+  });
+
+  it("reads stored chips, ignoring unknown values and bad JSON", () => {
+    expect(parseJobFilters('{"priority":["high","none","urgent",1],"status":["running","none","x"]}'))
+      .toEqual({priority: ["high", "none"], status: ["running", "none"]});
+    expect(parseJobFilters('{"priority":["high","high"]}')).toEqual({priority: ["high"], status: []});
+    for (const bad of [null, "", "x", "[]", "null", '{"priority":"high"}']) {
+      expect(parseJobFilters(bad)).toEqual({priority: [], status: []});
+    }
   });
 });

@@ -2354,6 +2354,7 @@ body {
   .jobs-new-title.hidden,
   .jobs-sort-hint.hidden,
   .jobs-delete-confirm.hidden,
+  .jobs-filters-clear.hidden,
   .jobs-detail.hidden {
     display: none;
   }
@@ -2386,6 +2387,60 @@ body {
 
   .jobs-list {
     outline: none;
+  }
+
+  .jobs-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    margin-bottom: 8px;
+    font-size: 11px;
+  }
+
+  .jobs-filter-bar .jobs-search {
+    width: 180px;
+    padding: 3px 8px;
+    font-size: 12px;
+  }
+
+  .jobs-chip-group {
+    @apply flex flex-wrap items-center;
+    gap: 4px;
+  }
+
+  .jobs-chip-label {
+    margin-right: 2px;
+    color: var(--vsc-fg-muted);
+  }
+
+  .jobs-filter-chip {
+    padding: 1px 8px;
+    border-radius: 10px;
+    color: var(--vsc-fg-muted);
+    border: 1px solid var(--vsc-border-strong);
+  }
+
+  .jobs-filter-chip:hover {
+    color: var(--vsc-fg);
+    background-color: var(--vsc-hover);
+  }
+
+  .jobs-filter-chip[aria-pressed="true"] {
+    color: var(--vsc-fg-strong);
+    background-color: var(--vsc-active-focus);
+    border-color: var(--vsc-focus);
+  }
+
+  .jobs-filter-chip:focus-visible,
+  .jobs-filters-clear:focus-visible {
+    outline: 1px solid var(--vsc-focus);
+    outline-offset: 1px;
+  }
+
+  .jobs-filters-clear {
+    color: var(--vsc-info);
+    text-decoration: underline;
   }
 
   .jobs-list-rows {

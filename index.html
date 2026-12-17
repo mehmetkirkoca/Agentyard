@@ -262,6 +262,25 @@
         </div>
         <div class="jobs-body">
           <div class="jobs-main">
+            <div id="jobs-filter-bar" class="jobs-filter-bar">
+              <input id="jobs-search" class="form-input jobs-search" type="text" spellcheck="false" autocomplete="off" placeholder="Search jobs" aria-label="Search jobs" title="Search titles, items and notes (Ctrl+F or /)">
+              <div class="jobs-chip-group" role="group" aria-label="Filter by priority">
+                <span class="jobs-chip-label">Priority</span>
+                <button class="jobs-filter-chip" type="button" data-jobs-priority-chip="high" aria-pressed="false">High</button>
+                <button class="jobs-filter-chip" type="button" data-jobs-priority-chip="medium" aria-pressed="false">Medium</button>
+                <button class="jobs-filter-chip" type="button" data-jobs-priority-chip="low" aria-pressed="false">Low</button>
+                <button class="jobs-filter-chip" type="button" data-jobs-priority-chip="none" aria-pressed="false">None</button>
+              </div>
+              <div class="jobs-chip-group" role="group" aria-label="Filter by session status">
+                <span class="jobs-chip-label">Status</span>
+                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="waiting" aria-pressed="false">Needs approval</button>
+                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="running" aria-pressed="false">Running</button>
+                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="unseen" aria-pressed="false">Unseen</button>
+                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="paused" aria-pressed="false">Paused</button>
+                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="none" aria-pressed="false">No session</button>
+              </div>
+              <button id="jobs-filters-clear" class="jobs-filters-clear hidden" type="button">Clear</button>
+            </div>
             <div id="jobs-list" class="jobs-list" tabindex="-1"></div>
             <div id="jobs-empty" class="jobs-empty hidden">No jobs match this filter.</div>
           </div>

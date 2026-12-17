@@ -25,9 +25,9 @@ describe("Jobs modal wiring", () => {
   const buttons = [
     "jobs-close", "jobs-filter-active", "jobs-filter-waiting", "jobs-filter-done", "jobs-filter-all",
     "jobs-view-list", "jobs-view-cards", "jobs-new", "jobs-item-add", "jobs-open-file", "jobs-section-open",
-    "jobs-delete", "jobs-delete-yes", "jobs-delete-no",
+    "jobs-delete", "jobs-delete-yes", "jobs-delete-no", "jobs-filters-clear",
   ];
-  const inputs = ["jobs-new-title", "jobs-item-input"];
+  const inputs = ["jobs-new-title", "jobs-item-input", "jobs-search"];
   const selects = ["jobs-priority"];
 
   it("has every Jobs element id in index.html", () => {
@@ -98,7 +98,7 @@ describe("Jobs modal wiring", () => {
   });
 
   it("closes on Escape, cancelling an open inline input first", () => {
-    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,600}jobs-new-title[\s\S]{0,600}closeJobs\(\)/);
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,1200}jobs-new-title[\s\S]{0,600}closeJobs\(\)/);
   });
 
   it("keeps Notes and Skills from opening over Jobs", () => {
@@ -404,7 +404,7 @@ describe("Jobs delete wiring", () => {
   });
 
   it("cancels the confirmation on Esc before the modal closes", () => {
-    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,400}jobs-delete-confirm"\)\?\.classList\.contains\("hidden"\)\) hideJobsDeleteConfirm\(\);[\s\S]{0,400}closeJobs\(\)/);
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,800}jobs-delete-confirm"\)\?\.classList\.contains\("hidden"\)\) hideJobsDeleteConfirm\(\);[\s\S]{0,800}closeJobs\(\)/);
     expect(fn("closeJobs")).toContain("hideJobsDeleteConfirm()");
   });
 
@@ -509,6 +509,78 @@ describe("Jobs checklist item edit and delete wiring", () => {
 
   it("shows the row buttons on hover and keyboard focus", () => {
     expect(css).toMatch(/\.jobs-check-row:hover \.jobs-item-edit,[\s\S]{0,200}\.jobs-check-row:focus-within \.jobs-item-remove \{[^}]*opacity: 1/);
+  });
+});
+
+describe("Jobs filter bar wiring", () => {
+  const fn = (name: string) => {
+    const block = jobsBlock();
+    const start = block.indexOf(`function ${name}(`);
+    return start < 0 ? "" : block.slice(start, block.indexOf("\n}\n", start));
+  };
+  const bar = () => {
+    const start = html.indexOf('<div id="jobs-filter-bar"');
+    return start < 0 ? "" : html.slice(start, html.indexOf('<div id="jobs-list"', start));
+  };
+
+  it("puts the filter bar above the list with the search box, the chips and Clear", () => {
+    expect(bar().length).toBeGreaterThan(100);
+    expect(html.indexOf('id="jobs-filter-bar"')).toBeGreaterThan(html.indexOf('id="jobs-filter-all"'));
+    expect(bar()).toMatch(/<input id="jobs-search" class="form-input jobs-search" type="text"[^>]*placeholder="Search jobs"[^>]*aria-label="Search jobs"/);
+    const chips = (attr: string) => [...bar().matchAll(new RegExp(`<button class="jobs-filter-chip" type="button" ${attr}="([a-z]+)" aria-pressed="false">([^<]+)</button>`, "g"))].map(m => [m[1], m[2]]);
+    expect(chips("data-jobs-priority-chip")).toEqual([["high", "High"], ["medium", "Medium"], ["low", "Low"], ["none", "None"]]);
+    expect(chips("data-jobs-status-chip")).toEqual([["waiting", "Needs approval"], ["running", "Running"], ["unseen", "Unseen"], ["paused", "Paused"], ["none", "No session"]]);
+    expect(bar()).toMatch(/<button id="jobs-filters-clear" class="jobs-filters-clear hidden" type="button">Clear<\/button>/);
+  });
+
+  it("filters live and persists only the chips as jobsFilters", () => {
+    const block = jobsBlock();
+    expect(block).toContain('const JOBS_FILTERS_KEY = "jobsFilters";');
+    expect(block).toMatch(/let jobsChips: JobFilterChips = parseJobFilters\(localStorage\.getItem\(JOBS_FILTERS_KEY\)\)/);
+    expect(block).toMatch(/getElementById\("jobs-search"\)\?\.addEventListener\("input", [\s\S]{0,200}jobsSearch = [\s\S]{0,100}applyJobsFilters\(\)/);
+    expect(fn("setJobsChips")).toMatch(/localStorage\.setItem\(JOBS_FILTERS_KEY, JSON\.stringify\(\{priority: chips\.priority, status: chips\.status\}\)\)/);
+    expect(block).not.toMatch(/localStorage\.setItem\([^)]*jobsSearch/);
+    expect(block).toMatch(/querySelectorAll<HTMLButtonElement>\("\[data-jobs-priority-chip\]"\)[\s\S]{0,300}addEventListener\("click"/);
+    expect(block).toMatch(/querySelectorAll<HTMLButtonElement>\("\[data-jobs-status-chip\]"\)[\s\S]{0,300}addEventListener\("click"/);
+  });
+
+  it("uses one filtered list for rendering, arrows, Delete and the selection fallbacks", () => {
+    const visible = fn("visibleJobViews");
+    expect(visible).toMatch(/jobMatchesFilter\(view, jobsFilter\) && jobMatchesFilters\(/);
+    for (const name of ["renderJobs", "setJobsFilter", "onJobsListKeydown", "deleteJobFromConfirm", "applyJobsFilters"]) {
+      expect(fn(name)).toContain("visibleJobViews(");
+    }
+    expect(jobsBlock()).not.toMatch(/orderedJobViews\(\)\.filter\(view => jobMatchesFilter\(view, jobsFilter\)\)/);
+    expect(fn("jobRowView")).toMatch(/sessionStates: job\.sessions\.filter\(id => sessions\.has\(id\)\)\.map\(id => sessionChip\(/);
+  });
+
+  it("shows the count, Clear and the filtered empty state", () => {
+    const render = fn("renderJobs");
+    expect(render).toContain("`${visible.length} of ${inTab.length} shown · `");
+    expect(render).toContain('"No jobs match the filters"');
+    expect(render).toMatch(/jobs-filters-clear[\s\S]{0,200}classList\.toggle\("hidden", !filtering\)/);
+    expect(render).toMatch(/setAttribute\("aria-pressed", String\(/);
+    expect(fn("clearJobsFilters")).toMatch(/jobsSearch = "";[\s\S]*setJobsChips\(\{priority: \[\], status: \[\]\}\)/);
+    expect(source).toMatch(/getElementById\("jobs-filters-clear"\)\?\.addEventListener\("click", \(\) => \{ clearJobsFilters\(\); \}\)/);
+  });
+
+  it("focuses the search box on Ctrl+F or / unless typing in another input", () => {
+    const keys = fn("onJobsModalKeydown");
+    expect(keys).toMatch(/e\.ctrlKey && !e\.shiftKey && !e\.altKey && !e\.metaKey && e\.code === "KeyF"/);
+    expect(keys).toMatch(/e\.key === "\/" && !e\.ctrlKey && !e\.altKey && !e\.metaKey/);
+    expect(keys).toMatch(/if \(isJobsTextEntry\(e\.target\)\) return;/);
+    expect(fn("isJobsTextEntry")).toMatch(/target\.type !== "checkbox"/);
+    expect(jobsBlock()).toContain('jobsModal()?.addEventListener("keydown", onJobsModalKeydown)');
+  });
+
+  it("Esc in the search box clears it first, then leaves it like the other inline inputs", () => {
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,1200}document\.activeElement === searchInput[\s\S]{0,200}if \(searchInput\.value\) clearJobsSearch\(\);\s*else document\.getElementById\("jobs-list"\)\?\.focus\(\);[\s\S]{0,600}closeJobs\(\)/);
+  });
+
+  it("keeps the search box narrow and the chips compact", () => {
+    expect(css).toMatch(/\.jobs-filter-bar \.jobs-search \{\s*width: \d+px;/);
+    expect(css).toMatch(/\.jobs-filter-bar \{[^}]*flex-wrap: wrap/);
+    expect(css).toMatch(/\.jobs-filter-chip\[aria-pressed="true"\] \{/);
   });
 });
 

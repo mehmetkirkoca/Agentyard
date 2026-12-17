@@ -1332,6 +1332,62 @@ async function checkJobs(cdp, results, home, created) {
     && await cdp.evaluate(`${byId("jobs-checklist")}.querySelectorAll(".jobs-check-row").length`) === 2, "the removed item");
   results.check("Yes removes the item's line from the file and the checklist", !!itemRemoved && readJob(slug).includes(`- [x] ${items[0]}\n- [ ] ${edited}`), {file: readJob(slug)});
 
+  // ---- Filter bar: / focuses the search, terms filter live, chips filter and persist, Clear restores,
+  // and / typed in the new-title input stays in that input
+  const slash = async () => {
+    await cdp.send("Input.dispatchKeyEvent", {type: "keyDown", key: "/", code: "Slash", text: "/", windowsVirtualKeyCode: 191});
+    await keyEvent("keyUp", "/", "Slash", 191, 0);
+  };
+  const shownRows = () => rowSlugs(rowsSelector);
+  const chip = (group, value) => `document.querySelector(${JSON.stringify(`[data-jobs-${group}-chip="${value}"]`)})`;
+  const storedFilters = async () => JSON.parse(await cdp.evaluate(`localStorage.getItem("jobsFilters")`) ?? "null");
+  const allRows = await shownRows();
+  results.check("three jobs are listed before filtering", allRows.length === 3, allRows);
+  await click(modalRow(slug), "a job row");
+  await settle(() => cdp.evaluate(`document.activeElement === ${modalRow(slug)}`), "a focused job row");
+  await slash();
+  const searchFocused = await settle(() => cdp.evaluate(`document.activeElement === ${byId("jobs-search")}`), "the search box focused by /");
+  results.check("/ on the list focuses the search box", !!searchFocused && await cdp.evaluate(`${byId("jobs-search")}.value`) === "");
+  await cdp.send("Input.insertText", {text: "SMOKE raw"});
+  const searched = await settle(async () => JSON.stringify(await shownRows()) === JSON.stringify([handSlug]), "only the job whose notes match");
+  results.check("typing terms filters live on title, items and notes, with the shown count", !!searched
+    && (await text(byId("jobs-summary"))).startsWith("1 of 3 shown · ") && await cdp.evaluate(`!${byId("jobs-filters-clear")}.classList.contains("hidden")`),
+  {rows: await shownRows(), summary: await text(byId("jobs-summary"))});
+  await press("Escape", "Escape", 27);
+  const searchCleared = await settle(async () => (await shownRows()).length === 3 && await cdp.evaluate(`${byId("jobs-search")}.value`) === "" && await isOpen(), "the search cleared by Esc");
+  await cdp.send("Input.insertText", {text: "İKİNCİ"});
+  const turkish = await settle(async () => JSON.stringify(await shownRows()) === JSON.stringify(["ikinci-is"]), "the Turkish-cased match");
+  await press("Escape", "Escape", 27);
+  await settle(async () => (await shownRows()).length === 3, "the search cleared again");
+  await press("Escape", "Escape", 27);
+  const leftSearch = await settle(async () => await isOpen() && await cdp.evaluate(`document.activeElement !== ${byId("jobs-search")}`), "Esc leaving the empty search box");
+  results.check("Esc clears a non-empty search first, İKİNCİ finds İkinci iş, and Esc on the empty box leaves it with the modal open", !!searchCleared && !!turkish && !!leftSearch);
+
+  await click(chip("priority", "high"), "the High chip");
+  const highOnly = await settle(async () => JSON.stringify(await shownRows()) === JSON.stringify(["ikinci-is"])
+    && JSON.stringify(await storedFilters()) === JSON.stringify({priority: ["high"], status: []}), "only the High job");
+  results.check("the High chip shows only High jobs, is pressed, and is saved in jobsFilters", !!highOnly
+    && await cdp.evaluate(`${chip("priority", "high")}.getAttribute("aria-pressed")`) === "true", {rows: await shownRows(), jobsFilters: await storedFilters()});
+  await click(chip("status", "none"), "the No session chip");
+  await click(chip("priority", "high"), "the High chip again");
+  const noSession = await settle(async () => JSON.stringify((await shownRows()).sort()) === JSON.stringify([handSlug, "ikinci-is"].sort())
+    && JSON.stringify(await storedFilters()) === JSON.stringify({priority: [], status: ["none"]}), "the jobs without a session");
+  results.check("the No session chip leaves out the job linked to a live session and is saved", !!noSession, {rows: await shownRows(), jobsFilters: await storedFilters()});
+  await click(byId("jobs-filters-clear"), "Clear");
+  const cleared = await settle(async () => JSON.stringify(await shownRows()) === JSON.stringify(allRows)
+    && JSON.stringify(await storedFilters()) === JSON.stringify({priority: [], status: []})
+    && await cdp.evaluate(`${byId("jobs-filters-clear")}.classList.contains("hidden")`), "every job back after Clear");
+  results.check("Clear restores every job in the manual order, empties jobsFilters and hides itself", !!cleared, {rows: await shownRows(), jobsFilters: await storedFilters()});
+
+  await click(byId("jobs-new"));
+  await settle(() => cdp.evaluate(`document.activeElement === ${byId("jobs-new-title")}`), "the new job title input");
+  await slash();
+  await sleep(200);
+  results.check("/ typed in the new-title input stays there and does not focus the search",
+    await cdp.evaluate(`document.activeElement === ${byId("jobs-new-title")} && ${byId("jobs-new-title")}.value === "/"`), {value: await cdp.evaluate(`${byId("jobs-new-title")}.value`)});
+  await press("Escape", "Escape", 27);
+  await settle(async () => await cdp.evaluate(`${byId("jobs-new-title")}.classList.contains("hidden")`), "the title input closed");
+
   // ---- Delete: Delete key + Esc and the button + No keep the job; Yes removes the file, the row, the order entry
   const delSlug = "ikinci-is";
   const delTitle = "İkinci iş";

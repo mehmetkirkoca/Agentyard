@@ -263,6 +263,73 @@ export function parseJobSort(raw: string | null): JobSort | null {
   }
 }
 
+export type JobSessionChip = "waiting" | "running" | "unseen" | "paused";
+export type JobStatusChip = JobSessionChip | "none";
+export type JobPriorityChip = JobPriority | "none";
+export interface JobFilterChips { priority: JobPriorityChip[]; status: JobStatusChip[] }
+export interface JobFilters extends JobFilterChips { text: string }
+// sessionStates: one chip per linked session that Agentyard still has (an unknown id counts as none)
+export interface JobFilterFields {
+  title: string;
+  items: {text: string}[];
+  notes: string;
+  priority: JobPriority | null;
+  sessionStates: JobSessionChip[];
+}
+const PRIORITY_CHIPS: readonly JobPriorityChip[] = ["high", "medium", "low", "none"];
+const STATUS_CHIPS: readonly JobStatusChip[] = ["waiting", "running", "unseen", "paused", "none"];
+
+// The row-label words for one session: Needs approval, Running, Unseen (finished, not looked at yet),
+// and Paused for any other session Agentyard has (idle, closed, open elsewhere).
+export function sessionChip(status: SessionStatus | undefined): JobSessionChip {
+  if (status === SessionStatus.WAITING) return "waiting";
+  if (status === SessionStatus.RUNNING) return "running";
+  if (status === SessionStatus.DONE) return "unseen";
+  return "paused";
+}
+
+// Turkish lowering (İ → i, I → ı), then ı folded into i, so I / ı / İ / i all find each other and an
+// English "ISSUE" still matches "issue".
+function searchFold(text: string): string {
+  return text.toLocaleLowerCase("tr").replace(/ı/g, "i");
+}
+
+export function jobSearchTerms(text: string): string[] {
+  return searchFold(text).split(/\s+/).filter(Boolean);
+}
+
+export function jobFiltersActive(filters: JobFilters): boolean {
+  return jobSearchTerms(filters.text).length > 0 || filters.priority.length > 0 || filters.status.length > 0;
+}
+
+// AND across the text, the priority chips and the status chips; OR within each chip group.
+export function jobMatchesFilters(job: JobFilterFields, filters: JobFilters): boolean {
+  const terms = jobSearchTerms(filters.text);
+  if (terms.length > 0) {
+    const haystack = searchFold([job.title, ...job.items.map(item => item.text), job.notes].join("\n"));
+    if (!terms.every(term => haystack.includes(term))) return false;
+  }
+  if (filters.priority.length > 0 && !filters.priority.includes(job.priority ?? "none")) return false;
+  if (filters.status.length > 0) {
+    const matches = filters.status.some(chip => chip === "none" ? job.sessionStates.length === 0 : job.sessionStates.includes(chip));
+    if (!matches) return false;
+  }
+  return true;
+}
+
+export function parseJobFilters(raw: string | null): JobFilterChips {
+  const pick = <T extends string>(value: unknown, known: readonly T[]): T[] =>
+    Array.isArray(value) ? known.filter(chip => value.includes(chip)) : [];
+  try {
+    const v: unknown = JSON.parse(raw ?? "null");
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {priority: [], status: []};
+    const {priority, status} = v as {priority?: unknown; status?: unknown};
+    return {priority: pick(priority, PRIORITY_CHIPS), status: pick(status, STATUS_CHIPS)};
+  } catch {
+    return {priority: [], status: []};
+  }
+}
+
 // New slugs first (in their given order), then the stored order minus slugs that no longer exist.
 export function mergeOrder(stored: string[], slugs: string[]): string[] {
   const known = new Set(stored);

@@ -8,8 +8,8 @@ import {Note, noteTitle} from "./notes-model";
 import {LEARN_STATUSES, LearnStatus, parseConcept, setConceptStatus, STATUS_LABEL, STATUS_MARK, toggleCheckbox} from "./learn-model";
 // Types only: erased by esbuild, so none of learn-store's fs code reaches the renderer bundle
 import type {LearnSaveResult, LearnTopic} from "./learn-store";
-import {jobLabel, jobProgress, mergeOrder, moveInOrder, nextJobSort, parseJobSort, sessionUrgency, sortJobs} from "./jobs-model";
-import type {JobItem, JobPriority, JobSort, JobSortKey} from "./jobs-model";
+import {jobFiltersActive, jobLabel, jobMatchesFilters, jobProgress, mergeOrder, moveInOrder, nextJobSort, parseJobFilters, parseJobSort, sessionChip, sessionUrgency, sortJobs} from "./jobs-model";
+import type {JobFilterChips, JobFilters, JobItem, JobPriority, JobPriorityChip, JobSessionChip, JobSort, JobSortKey, JobStatusChip} from "./jobs-model";
 import type {JobSummary} from "./jobs-store";
 import {learnPreviewMode, renderLearnMarkdown} from "./learn-preview";
 import {fileKey, mergeFiles, rankFiles} from "./fuzzy-match";
@@ -1330,9 +1330,14 @@ window.addEventListener("keydown", (e) => {
     e.stopPropagation();
     // An open inline input or delete confirmation is cancelled first; the next Esc closes the modal
     const itemInput = document.getElementById("jobs-item-input") as HTMLInputElement | null;
+    const searchInput = document.getElementById("jobs-search") as HTMLInputElement | null;
     if (jobsItemEdit) cancelJobsItemEdit();
     else if (jobsItemConfirm) hideJobsItemConfirm();
     else if (!document.getElementById("jobs-delete-confirm")?.classList.contains("hidden")) hideJobsDeleteConfirm();
+    else if (searchInput && document.activeElement === searchInput) {
+      if (searchInput.value) clearJobsSearch();
+      else document.getElementById("jobs-list")?.focus();
+    }
     else if (!document.getElementById("jobs-new-title")?.classList.contains("hidden")) hideJobsNewTitle();
     else if (itemInput && document.activeElement === itemInput) {
       itemInput.value = "";
@@ -2134,6 +2139,7 @@ learnModal()?.addEventListener("mousedown", (e) => {
 const JOBS_ORDER_KEY = "jobsOrder";
 const JOBS_VIEW_KEY = "jobsView";
 const JOBS_SORT_KEY = "jobsSort";
+const JOBS_FILTERS_KEY = "jobsFilters";
 const JOB_SORT_LABEL: Record<JobSortKey, string> = {job: "Job", priority: "Priority", progress: "Progress", sessions: "Sessions"};
 
 type JobsFilter = "active" | "waiting" | "done" | "all";
@@ -2144,6 +2150,7 @@ interface JobRowView {
   title: string;
   priority: JobPriority | null;
   urgency: number;
+  sessionStates: JobSessionChip[];
   done: number;
   total: number;
   pct: number;
@@ -2175,6 +2182,9 @@ let jobsFilter: JobsFilter = "active";
 let jobsView: JobsView = localStorage.getItem(JOBS_VIEW_KEY) === "cards" ? "cards" : "list";
 // A column sort (list and cards); null is the manual order, which drag-and-drop and Alt+arrows edit
 let jobsSort: JobSort | null = parseJobSort(localStorage.getItem(JOBS_SORT_KEY));
+// The filter bar: the chips are saved, the search text is not
+let jobsChips: JobFilterChips = parseJobFilters(localStorage.getItem(JOBS_FILTERS_KEY));
+let jobsSearch = "";
 let jobsOpening = false;
 let jobsPendingSlug: string | undefined;
 let jobsCreating = false;
@@ -2230,6 +2240,7 @@ function jobRowView(job: JobSummary): JobRowView {
     title: job.title,
     priority: job.priority,
     urgency: sessionUrgency(statuses),
+    sessionStates: job.sessions.filter(id => sessions.has(id)).map(id => sessionChip(JOB_SESSION_STATUS[jobSessionClass(id)])),
     complete: total > 0 && done === total,
     waiting: statuses.includes(SessionStatus.WAITING),
     label: jobLabel(job.items, statuses),
@@ -2251,6 +2262,68 @@ function orderedJobViews(): JobRowView[] {
     const job = bySlug.get(slug);
     return job ? [jobRowView(job)] : [];
   }), jobsSort);
+}
+
+function jobsFilterState(): JobFilters {
+  return {text: jobsSearch, priority: jobsChips.priority, status: jobsChips.status};
+}
+
+// The jobs the list shows: the tab and the filter bar, in display order. Arrows, Delete and every
+// selection fallback use this same list.
+function visibleJobViews(views: JobRowView[] = orderedJobViews()): JobRowView[] {
+  const filters = jobsFilterState();
+  return views.filter(view => jobMatchesFilter(view, jobsFilter) && jobMatchesFilters({
+    title: view.title, items: view.job.items, notes: view.job.notes, priority: view.priority, sessionStates: view.sessionStates,
+  }, filters));
+}
+
+// After a filter change the selection moves into what is shown, when something is
+function applyJobsFilters() {
+  const visible = visibleJobViews();
+  if (visible.length > 0 && !visible.some(view => view.job.slug === jobsSelectedSlug)) jobsSelectedSlug = visible[0].job.slug;
+  renderJobs();
+}
+
+function setJobsChips(chips: JobFilterChips) {
+  jobsChips = chips;
+  localStorage.setItem(JOBS_FILTERS_KEY, JSON.stringify({priority: chips.priority, status: chips.status}));
+  applyJobsFilters();
+}
+
+function toggleJobsChip<T extends string>(list: T[], chip: T): T[] {
+  return list.includes(chip) ? list.filter(c => c !== chip) : [...list, chip];
+}
+
+function clearJobsSearch() {
+  const input = document.getElementById("jobs-search") as HTMLInputElement | null;
+  if (input) input.value = "";
+  jobsSearch = "";
+  applyJobsFilters();
+}
+
+function clearJobsFilters() {
+  const input = document.getElementById("jobs-search") as HTMLInputElement | null;
+  if (input) input.value = "";
+  jobsSearch = "";
+  setJobsChips({priority: [], status: []});
+}
+
+// Typing in a text field: a checkbox or button with the focus does not count
+function isJobsTextEntry(target: EventTarget | null): boolean {
+  if (target instanceof HTMLInputElement) return target.type !== "checkbox" && target.type !== "radio" && target.type !== "button";
+  return target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
+}
+
+// Ctrl+F or / focuses the search box (terminal find is Ctrl+Shift+F and stays off while a modal is open)
+function onJobsModalKeydown(e: KeyboardEvent) {
+  const findKey = e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyF";
+  const slash = e.key === "/" && !e.ctrlKey && !e.altKey && !e.metaKey;
+  if (!findKey && !slash) return;
+  if (isJobsTextEntry(e.target)) return;
+  e.preventDefault();
+  const input = document.getElementById("jobs-search") as HTMLInputElement | null;
+  input?.focus();
+  input?.select();
 }
 
 function jobsEl<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
@@ -2649,7 +2722,9 @@ function renderJobs() {
   // Rebuilding drops focus: put it back on the element that stands for the same thing
   const focusKey = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.jobsFocus : undefined;
   const views = orderedJobViews();
-  const visible = views.filter(view => jobMatchesFilter(view, jobsFilter));
+  const visible = visibleJobViews(views);
+  const inTab = views.filter(view => jobMatchesFilter(view, jobsFilter));
+  const filtering = jobFiltersActive(jobsFilterState());
   // A selection hidden by the filter stays shown on the right; only a missing one moves
   if (!views.some(view => view.job.slug === jobsSelectedSlug)) {
     const afterDelete = jobsDeleteNext && views.some(view => view.job.slug === jobsDeleteNext) ? jobsDeleteNext : null;
@@ -2658,13 +2733,21 @@ function renderJobs() {
 
   const summary = document.getElementById("jobs-summary");
   if (summary) {
-    summary.textContent = `${views.filter(view => !view.complete).length} active · ${views.filter(view => view.waiting).length} need approval`;
+    summary.textContent = (filtering ? `${visible.length} of ${inTab.length} shown · ` : "")
+      + `${views.filter(view => !view.complete).length} active · ${views.filter(view => view.waiting).length} need approval`;
   }
   for (const filter of ["active", "waiting", "done", "all"] as JobsFilter[]) {
     const button = document.getElementById(`jobs-filter-${filter}`);
     button?.classList.toggle("active", filter === jobsFilter);
     button?.setAttribute("aria-selected", String(filter === jobsFilter));
   }
+  document.querySelectorAll<HTMLButtonElement>("[data-jobs-priority-chip]").forEach(chip => {
+    chip.setAttribute("aria-pressed", String(jobsChips.priority.includes(chip.dataset.jobsPriorityChip as JobPriorityChip)));
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-jobs-status-chip]").forEach(chip => {
+    chip.setAttribute("aria-pressed", String(jobsChips.status.includes(chip.dataset.jobsStatusChip as JobStatusChip)));
+  });
+  document.getElementById("jobs-filters-clear")?.classList.toggle("hidden", !filtering);
   for (const mode of ["list", "cards"] as JobsView[]) {
     const button = document.getElementById(`jobs-view-${mode}`);
     button?.classList.toggle("active", mode === jobsView);
@@ -2697,7 +2780,8 @@ function renderJobs() {
   const empty = document.getElementById("jobs-empty");
   if (empty) {
     empty.classList.toggle("hidden", visible.length > 0);
-    empty.textContent = jobsData.length === 0 ? "No jobs yet. Create one with + New job." : "No jobs match this filter.";
+    empty.textContent = jobsData.length === 0 ? "No jobs yet. Create one with + New job."
+      : filtering ? "No jobs match the filters" : "No jobs match this filter.";
   }
   renderJobDetail(views.find(view => view.job.slug === jobsSelectedSlug));
 
@@ -2762,7 +2846,7 @@ function closeJobs(): void {
 function setJobsFilter(filter: JobsFilter) {
   jobsFilter = filter;
   // Picking a filter moves the selection into it
-  const visible = orderedJobViews().filter(view => jobMatchesFilter(view, filter));
+  const visible = visibleJobViews();
   if (visible.length > 0 && !visible.some(view => view.job.slug === jobsSelectedSlug)) jobsSelectedSlug = visible[0].job.slug;
   renderJobs();
 }
@@ -2884,7 +2968,7 @@ async function deleteJobFromConfirm(): Promise<void> {
   if (!slug || jobsDeleting) return;
   const title = jobsData.find(job => job.slug === slug)?.title ?? slug;
   // The next visible job takes the selection, else the previous one, else none
-  const visible = orderedJobViews().filter(view => jobMatchesFilter(view, jobsFilter)).map(view => view.job.slug);
+  const visible = visibleJobViews().map(view => view.job.slug);
   const index = visible.indexOf(slug);
   const next = index >= 0 ? visible[index + 1] ?? visible[index - 1] ?? null : null;
   jobsDeleting = true;
@@ -2954,6 +3038,31 @@ document.getElementById("jobs-item-input")?.addEventListener("keydown", (e) => {
   void addJobsItemFromInput();
 });
 document.getElementById("jobs-item-add")?.addEventListener("click", () => { void addJobsItemFromInput(); });
+document.getElementById("jobs-search")?.addEventListener("input", (e) => {
+  jobsSearch = (e.currentTarget as HTMLInputElement).value;
+  applyJobsFilters();
+});
+// Enter or ↓ leaves the box for the list; Esc is handled by the capture-phase shortcut handler
+document.getElementById("jobs-search")?.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  focusSelectedJob();
+  if (!jobsModal()?.contains(document.activeElement) || document.activeElement?.id === "jobs-search") document.getElementById("jobs-list")?.focus();
+});
+document.querySelectorAll<HTMLButtonElement>("[data-jobs-priority-chip]").forEach(chip => {
+  const value = chip.dataset.jobsPriorityChip as JobPriorityChip;
+  chip.addEventListener("click", () => {
+    setJobsChips({...jobsChips, priority: toggleJobsChip(jobsChips.priority, value)});
+  });
+});
+document.querySelectorAll<HTMLButtonElement>("[data-jobs-status-chip]").forEach(chip => {
+  const value = chip.dataset.jobsStatusChip as JobStatusChip;
+  chip.addEventListener("click", () => {
+    setJobsChips({...jobsChips, status: toggleJobsChip(jobsChips.status, value)});
+  });
+});
+document.getElementById("jobs-filters-clear")?.addEventListener("click", () => { clearJobsFilters(); });
+jobsModal()?.addEventListener("keydown", onJobsModalKeydown);
 document.getElementById("jobs-delete")?.addEventListener("click", () => {
   if (jobsSelectedSlug) showJobsDeleteConfirm(jobsSelectedSlug);
 });
@@ -3062,7 +3171,7 @@ function onJobsListKeydown(e: KeyboardEvent) {
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
   if (target instanceof HTMLElement && target.closest(".jobs-row-head")) return;
   if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-  const visible = orderedJobViews().filter(view => jobMatchesFilter(view, jobsFilter)).map(view => view.job.slug);
+  const visible = visibleJobViews().map(view => view.job.slug);
   const cards = jobsView === "cards";
   const step = e.key === "ArrowUp" || (cards && e.key === "ArrowLeft") ? -1
     : e.key === "ArrowDown" || (cards && e.key === "ArrowRight") ? 1 : 0;
