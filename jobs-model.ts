@@ -157,23 +157,28 @@ export function setSessions(content: string, sessions: string[]): string {
   return lines.join(eol);
 }
 
-// Like setSessions; null removes the line (a file without one is returned unchanged).
+// Like setSessions: the first priority line is replaced (null removes it) and any duplicates are
+// dropped; a file without frontmatter gets a new block after its BOM, if it has one.
 export function setPriority(content: string, priority: JobPriority | null): string {
   const eol = eolOf(content);
   const lines = splitLines(content);
   const fmEnd = frontmatterEnd(lines);
   const line = priority === null ? null : `priority: ${priority}`;
-  if (fmEnd < 0) return line === null ? content : ["---", line, "---"].join(eol) + eol + content;
-  for (let i = 1; i < fmEnd; i++) {
-    if (/^priority\s*:/.test(lines[i])) {
-      if (line === null) lines.splice(i, 1);
-      else lines[i] = line;
-      return lines.join(eol);
-    }
+  if (fmEnd < 0) {
+    if (line === null) return content;
+    const bom = content.startsWith("\uFEFF") ? "\uFEFF" : "";
+    return bom + ["---", line, "---"].join(eol) + eol + content.slice(bom.length);
   }
-  if (line === null) return content;
-  lines.splice(fmEnd, 0, line);
-  return lines.join(eol);
+  const found = lines.slice(1, fmEnd).map((l, i) => (/^priority\s*:/.test(l) ? i + 1 : -1)).filter(i => i >= 0);
+  if (found.length === 0) {
+    if (line === null) return content;
+    lines.splice(fmEnd, 0, line);
+    return lines.join(eol);
+  }
+  const [first, ...duplicates] = found;
+  const drop = new Set(line === null ? found : duplicates);
+  if (line !== null) lines[first] = line;
+  return lines.filter((_, i) => !drop.has(i)).join(eol);
 }
 
 export function jobTemplate(title: string, created: string): string {

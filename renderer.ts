@@ -2177,9 +2177,12 @@ let jobsOpening = false;
 let jobsPendingSlug: string | undefined;
 let jobsCreating = false;
 let jobsItemBusy = false;
-let jobsPriorityBusy = false;
+let jobsPriorityWriting = false;
+let jobsPriorityRequested: {slug: string; priority: JobPriority | null} | null = null;
 let jobsDeleteSlug: string | null = null;
 let jobsDeleting = false;
+// Where the selection goes when the job being deleted disappears (a jobs-changed render can come first)
+let jobsDeleteNext: string | null = null;
 let jobsRefreshSeq = 0;
 let jobsReturnFocus: HTMLElement | null = null;
 
@@ -2289,10 +2292,9 @@ function jobSessionDot(id: string): HTMLElement {
 // A list header cell whose button cycles ascending → descending → manual order
 function buildJobsSortHeader(key: JobSortKey, label: string, className = ""): HTMLElement {
   const cell = jobsEl("span", className);
-  cell.setAttribute("role", "columnheader");
   const active = jobsSort?.key === key ? jobsSort.dir : null;
-  cell.setAttribute("aria-sort", active === "asc" ? "ascending" : active === "desc" ? "descending" : "none");
   const button = document.createElement("button");
+  button.setAttribute("aria-label", `Sort by ${label}${active === "asc" ? ", sorted ascending" : active === "desc" ? ", sorted descending" : ""}`);
   button.type = "button";
   button.className = active ? "jobs-sort-btn active" : "jobs-sort-btn";
   button.dataset.jobsFocus = `sort:${key}`;
@@ -2408,7 +2410,10 @@ function buildJobSession(id: string): HTMLElement {
 function renderJobDetail(view: JobRowView | undefined) {
   const detail = document.getElementById("jobs-detail");
   detail?.classList.toggle("hidden", !view);
-  if (!view) return;
+  if (!view) {
+    hideJobsDeleteConfirm();
+    return;
+  }
   const title = document.getElementById("jobs-detail-title");
   if (title) title.textContent = view.job.title;
   const fill = document.getElementById("jobs-detail-fill");
@@ -2420,10 +2425,8 @@ function renderJobDetail(view: JobRowView | undefined) {
   if (pct) pct.textContent = `${view.pct}%`;
   if (jobsDeleteSlug !== null && jobsDeleteSlug !== view.job.slug) hideJobsDeleteConfirm();
   const priority = document.getElementById("jobs-priority") as HTMLSelectElement | null;
-  if (priority) {
-    priority.value = view.job.priority ?? "";
-    priority.disabled = jobsPriorityBusy;
-  }
+  // While a choice is being written, the selector keeps showing it instead of the older file value
+  if (priority) priority.value = (jobsPriorityRequested?.slug === view.job.slug ? jobsPriorityRequested.priority : view.job.priority) ?? "";
   const label = document.getElementById("jobs-checklist-label");
   if (label) label.textContent = `Checklist · ${view.done} / ${view.total} items`;
 
@@ -2462,7 +2465,10 @@ function renderJobs() {
   const views = orderedJobViews();
   const visible = views.filter(view => jobMatchesFilter(view, jobsFilter));
   // A selection hidden by the filter stays shown on the right; only a missing one moves
-  if (!views.some(view => view.job.slug === jobsSelectedSlug)) jobsSelectedSlug = (visible[0] ?? views[0])?.job.slug ?? null;
+  if (!views.some(view => view.job.slug === jobsSelectedSlug)) {
+    const afterDelete = jobsDeleteNext && views.some(view => view.job.slug === jobsDeleteNext) ? jobsDeleteNext : null;
+    jobsSelectedSlug = afterDelete ?? (visible[0] ?? views[0])?.job.slug ?? null;
+  }
 
   const summary = document.getElementById("jobs-summary");
   if (summary) {
@@ -2640,15 +2646,23 @@ async function toggleJobsItem(slug: string, text: string, done: boolean, line: n
   if (reload) showToast("The job file changed; reloaded", "warning");
 }
 
+// Writes run one at a time; a choice made during a write replaces any waiting one and is written next.
 async function setJobsPriority(slug: string, priority: JobPriority | null): Promise<void> {
-  if (jobsPriorityBusy) return;
-  jobsPriorityBusy = true;
+  jobsPriorityRequested = {slug, priority};
+  if (jobsPriorityWriting) return;
+  jobsPriorityWriting = true;
   try {
-    await window.agentyard.invoke("jobs-set-priority", slug, priority);
-  } catch (error) {
-    jobsError("jobs-set-priority", error);
+    while (jobsPriorityRequested) {
+      const request: {slug: string; priority: JobPriority | null} = jobsPriorityRequested;
+      try {
+        await window.agentyard.invoke("jobs-set-priority", request.slug, request.priority);
+      } catch (error) {
+        jobsError("jobs-set-priority", error);
+      }
+      if (jobsPriorityRequested === request) jobsPriorityRequested = null;
+    }
   } finally {
-    jobsPriorityBusy = false;
+    jobsPriorityWriting = false;
   }
   // Also puts the selector back to the file's value after a failure
   await refreshJobs();
@@ -2686,18 +2700,21 @@ async function deleteJobFromConfirm(): Promise<void> {
   const index = visible.indexOf(slug);
   const next = index >= 0 ? visible[index + 1] ?? visible[index - 1] ?? null : null;
   jobsDeleting = true;
+  jobsDeleteNext = next;
   try {
     await window.agentyard.invoke("jobs-delete", slug);
   } catch (error) {
     jobsError("jobs-delete", error);
     jobsDeleting = false;
+    jobsDeleteNext = null;
     hideJobsDeleteConfirm();
     await refreshJobs();
     return;
   }
   jobsDeleting = false;
+  jobsDeleteNext = null;
   saveJobsOrder(jobsOrder().filter(s => s !== slug));
-  if (jobsSelectedSlug === slug) jobsSelectedSlug = next;
+  if (jobsSelectedSlug === slug || !jobsData.some(job => job.slug === jobsSelectedSlug)) jobsSelectedSlug = next;
   hideJobsDeleteConfirm();
   showToast(`Deleted "${title}"`, "info");
   await refreshJobs();

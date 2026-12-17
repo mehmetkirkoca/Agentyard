@@ -255,13 +255,25 @@ describe("Jobs priority wiring", () => {
     const block = jobsBlock();
     expect(block).toContain('getElementById("jobs-priority")?.addEventListener("change"');
     expect(block).toMatch(/async function setJobsPriority\(slug: string, priority: JobPriority \| null\): Promise<void>/);
-    expect(block).toContain('invoke("jobs-set-priority", slug, priority)');
+    expect(block).toContain('invoke("jobs-set-priority", request.slug, request.priority)');
     expect(block).toMatch(/invoke\("jobs-set-priority"[\s\S]{0,200}catch \(error\) \{\s*jobsError\("jobs-set-priority", error\);[\s\S]{0,300}await refreshJobs\(\)/);
   });
 
   it("shows the file's priority in the selector on every render", () => {
     const detail = jobsBlock().slice(jobsBlock().indexOf("function renderJobDetail("));
-    expect(detail.slice(0, detail.indexOf("\n}\n"))).toMatch(/\.value = view\.job\.priority \?\? ""/);
+    const body = detail.slice(0, detail.indexOf("\n}\n"));
+    expect(body).toMatch(/\.value = \(jobsPriorityRequested\?\.slug === view\.job\.slug \? jobsPriorityRequested\.priority : view\.job\.priority\) \?\? ""/);
+    expect(body).not.toMatch(/priority\.disabled/);
+  });
+
+  it("keeps the selector focusable across renders and writes only the latest choice, one at a time", () => {
+    expect(html).toMatch(/<select id="jobs-priority"[^>]*data-jobs-focus="priority"/);
+    const block = jobsBlock();
+    const fnStart = block.indexOf("async function setJobsPriority(");
+    const body = block.slice(fnStart, block.indexOf("\n}\n", fnStart));
+    expect(body).toMatch(/jobsPriorityRequested = \{slug, priority\};\s*if \(jobsPriorityWriting\) return;/);
+    expect(body).toMatch(/while \(jobsPriorityRequested\)/);
+    expect(body).toMatch(/finally \{\s*jobsPriorityWriting = false;/);
   });
 
   it("handles jobs-set-priority in main through jobsHandler as a write", () => {
@@ -322,14 +334,16 @@ describe("Jobs column sort wiring", () => {
     expect(fn("jobRowView")).toMatch(/urgency: sessionUrgency\(statuses\)/);
   });
 
-  it("makes Job, Priority, Progress and Sessions header buttons that cycle the sort, with ▲/▼ and aria-sort", () => {
+  it("makes Job, Priority, Progress and Sessions header buttons that cycle the sort, with ▲/▼ and the state in the label", () => {
     const head = fn("buildJobsSortHeader");
     expect(head).toContain('document.createElement("button")');
     expect(head).toMatch(/\.type = "button"/);
     expect(head).toMatch(/addEventListener\("click", \(\) => \{?\s*setJobsSort\(nextJobSort\(jobsSort, key\)\)/);
-    expect(head).toMatch(/setAttribute\("aria-sort", /);
-    expect(head).toContain('"ascending"');
-    expect(head).toContain('"descending"');
+    // The rows are buttons, not table rows: no table roles, the sort state is in the button's label
+    expect(head).not.toMatch(/setAttribute\("role"|aria-sort/);
+    expect(head).toMatch(/setAttribute\("aria-label", `Sort by \$\{label\}\$\{/);
+    expect(head).toContain(", sorted ascending");
+    expect(head).toContain(", sorted descending");
     expect(head).toContain('"▲"');
     expect(head).toContain('"▼"');
     expect(head).not.toContain("innerHTML");
@@ -404,8 +418,17 @@ describe("Jobs delete wiring", () => {
     expect(del).toContain("await refreshJobs()");
   });
 
-  it("hides a confirmation meant for another job when the selection changes", () => {
+  it("hides a confirmation meant for another job when the selection changes or no job is shown", () => {
     expect(fn("renderJobDetail")).toMatch(/jobsDeleteSlug !== view\.job\.slug\) hideJobsDeleteConfirm\(\)/);
+    expect(fn("renderJobDetail")).toMatch(/if \(!view\) \{\s*hideJobsDeleteConfirm\(\);\s*return;\s*\}/);
+  });
+
+  it("keeps the chosen next selection even when jobs-changed renders before the reply", () => {
+    const del = fn("deleteJobFromConfirm");
+    expect(del.indexOf("jobsDeleteNext = next;")).toBeGreaterThan(-1);
+    expect(del.indexOf("jobsDeleteNext = next;")).toBeLessThan(del.indexOf('invoke("jobs-delete"'));
+    expect(del).toMatch(/if \(jobsSelectedSlug === slug \|\| !jobsData\.some\(job => job\.slug === jobsSelectedSlug\)\) jobsSelectedSlug = next;/);
+    expect(fn("renderJobs")).toMatch(/jobsDeleteNext && views\.some\(view => view\.job\.slug === jobsDeleteNext\)/);
   });
 
   it("handles jobs-delete in main through jobsHandler as a write", () => {

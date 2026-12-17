@@ -1231,9 +1231,9 @@ async function checkJobs(cdp, results, home, created) {
   await click(sortButton("priority"), "the Priority header");
   const sortedAsc = await settle(async () => JSON.stringify(await rowSlugs(rowsSelector)) === JSON.stringify([manual[1], manual[0]])
     && JSON.stringify(await storedSort()) === JSON.stringify({key: "priority", dir: "asc"}), "the list sorted by priority");
-  results.check("clicking Priority sorts high first, shows ▲ and aria-sort, and saves jobsSort", !!sortedAsc
+  results.check("clicking Priority sorts high first, shows ▲ and the state in aria-label, and saves jobsSort", !!sortedAsc
     && await text(sortButton("priority")) === "Priority▲"
-    && await cdp.evaluate(`${sortButton("priority")}.parentElement.getAttribute("aria-sort")`) === "ascending",
+    && await cdp.evaluate(`${sortButton("priority")}.getAttribute("aria-label")`) === "Sort by Priority, sorted ascending",
   {rows: await rowSlugs(rowsSelector), jobsSort: await storedSort(), header: await text(sortButton("priority"))});
   results.check("the footer says the list is sorted by Priority and rows are not draggable",
     await text(byId("jobs-sort-hint")) === "Sorted by Priority — click the header again for manual order"
@@ -1314,6 +1314,28 @@ async function checkJobs(cdp, results, home, created) {
     && delToasts.some(t => t.text.includes(`Deleted "${delTitle}"`)) && !await confirmShown()
     && [slug, handSlug].includes(await cdp.evaluate(`document.querySelector("#jobs-list .jobs-row.selected")?.dataset.slug ?? null`)),
   {files: fs.readdirSync(jobsDir), jobsOrder: await storedOrder(), toasts: delToasts, selected: await cdp.evaluate(`document.querySelector("#jobs-list .jobs-row.selected")?.dataset.slug ?? null`)});
+
+  // ---- Delete typed in the new job title input is text editing, not a delete request
+  await click(byId("jobs-new"));
+  await settle(() => cdp.evaluate(`document.activeElement === ${byId("jobs-new-title")}`), "the new job title input");
+  await cdp.send("Input.insertText", {text: "abc"});
+  await press("ArrowLeft", "ArrowLeft", 37);
+  await press("Delete", "Delete", 46);
+  await sleep(300);
+  results.check("Delete in #jobs-new-title edits the text and opens no delete confirmation",
+    !await confirmShown() && await cdp.evaluate(`${byId("jobs-new-title")}.value`) === "ab", {value: await cdp.evaluate(`${byId("jobs-new-title")}.value`)});
+  await press("Escape", "Escape", 27);
+  await settle(async () => await cdp.evaluate(`${byId("jobs-new-title")}.classList.contains("hidden")`), "the title input closed");
+
+  // ---- A confirmation for a job whose file is removed outside the app goes away
+  await click(modalRow(handSlug), "the hand-made job row");
+  await settle(() => cdp.evaluate(`document.activeElement === ${modalRow(handSlug)}`), "the hand-made row focused");
+  await press("Delete", "Delete", 46);
+  const askedHand = await settle(() => confirmShown(), "the confirmation for the hand-made job");
+  fs.unlinkSync(path.join(jobsDir, `${handSlug}.md`));
+  const goneOutside = await settle(async () => !await confirmShown() && !await cdp.evaluate(`!!${modalRow(handSlug)}`) && await isOpen(), "the confirmation hidden after the outside delete", 10000);
+  results.check("removing the selected job's file outside the app hides its open delete confirmation", !!askedHand && !!goneOutside,
+    {confirm: await confirmShown(), row: await cdp.evaluate(`!!${modalRow(handSlug)}`)});
 
   await click(byId("jobs-close"));
   results.check("Jobs closes with its close button", !!await settle(async () => !await isOpen(), "Jobs closed"));

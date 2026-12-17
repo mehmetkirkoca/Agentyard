@@ -253,6 +253,16 @@ describe("setPriority", () => {
     expect(out).toBe("---\npriority: medium\n---\n# X\n- [ ] a\n");
     expect(parseJob(out, "").priority).toBe("medium");
   });
+  it("replaces the first priority line and removes the duplicates", () => {
+    const src = "---\ntitle: X\npriority: low\nsessions: []\npriority: HIGH\npriority : medium\n---\n# X\npriority: body text\n";
+    expect(setPriority(src, "medium")).toBe("---\ntitle: X\npriority: medium\nsessions: []\n---\n# X\npriority: body text\n");
+    expect(setPriority(src, null)).toBe("---\ntitle: X\nsessions: []\n---\n# X\npriority: body text\n");
+  });
+  it("keeps a leading BOM at the very start", () => {
+    expect(setPriority("\uFEFF# X\n", "low")).toBe("\uFEFF---\npriority: low\n---\n# X\n");
+    expect(parseJob(setPriority("\uFEFF# X\n", "low"), "").priority).toBe("low");
+    expect(setPriority("\uFEFF---\ntitle: X\n---\n", "high")).toBe("\uFEFF---\ntitle: X\npriority: high\n---\n");
+  });
   it("keeps CRLF line endings", () => {
     const src = "---\r\ntitle: X\r\n---\r\n# X\r\n";
     const out = setPriority(src, "high");
