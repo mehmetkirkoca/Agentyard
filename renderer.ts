@@ -8,7 +8,7 @@ import {Note, noteTitle} from "./notes-model";
 import {LEARN_STATUSES, LearnStatus, parseConcept, setConceptStatus, STATUS_LABEL, STATUS_MARK, toggleCheckbox} from "./learn-model";
 // Types only: erased by esbuild, so none of learn-store's fs code reaches the renderer bundle
 import type {LearnSaveResult, LearnTopic} from "./learn-store";
-import {jobFiltersActive, jobLabel, jobMatchesFilters, jobProgress, mergeOrder, moveInOrder, nextJobSort, parseJobFilters, parseJobSort, sessionChip, sessionUrgency, sortJobs} from "./jobs-model";
+import {jobFilterSummary, jobFiltersActive, jobLabel, jobMatchesFilters, jobProgress, mergeOrder, moveInOrder, nextJobSort, parseJobFilters, parseJobSort, sessionChip, sessionUrgency, sortJobs} from "./jobs-model";
 import type {JobFilterChips, JobFilters, JobItem, JobPriority, JobPriorityChip, JobSessionChip, JobSort, JobSortKey, JobStatusChip} from "./jobs-model";
 import type {JobSummary} from "./jobs-store";
 import {learnPreviewMode, renderLearnMarkdown} from "./learn-preview";
@@ -1331,7 +1331,8 @@ window.addEventListener("keydown", (e) => {
     // An open inline input or delete confirmation is cancelled first; the next Esc closes the modal
     const itemInput = document.getElementById("jobs-item-input") as HTMLInputElement | null;
     const searchInput = document.getElementById("jobs-search") as HTMLInputElement | null;
-    if (jobsItemEdit) cancelJobsItemEdit();
+    if (jobsFilterMenu) closeJobsFilterMenu(true);
+    else if (jobsItemEdit) cancelJobsItemEdit();
     else if (jobsItemConfirm) hideJobsItemConfirm();
     else if (!document.getElementById("jobs-delete-confirm")?.classList.contains("hidden")) hideJobsDeleteConfirm();
     else if (searchInput && document.activeElement === searchInput) {
@@ -2290,8 +2291,69 @@ function setJobsChips(chips: JobFilterChips) {
   applyJobsFilters();
 }
 
-function toggleJobsChip<T extends string>(list: T[], chip: T): T[] {
-  return list.includes(chip) ? list.filter(c => c !== chip) : [...list, chip];
+// The Priority / Status dropdowns: static markup (a re-render only syncs the boxes and labels, so an
+// open popover and its focus survive watcher refreshes); at most one is open.
+type JobsFilterMenu = "priority" | "status";
+let jobsFilterMenu: JobsFilterMenu | null = null;
+
+const jobsFilterButton = (kind: JobsFilterMenu) => document.getElementById(`jobs-${kind}-filter`);
+const jobsFilterMenuEl = (kind: JobsFilterMenu) => document.getElementById(`jobs-${kind}-menu`);
+const jobsFilterBoxes = (kind: JobsFilterMenu) =>
+  Array.from(jobsFilterMenuEl(kind)?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? []);
+
+function openJobsFilterMenu(kind: JobsFilterMenu) {
+  if (jobsFilterMenu && jobsFilterMenu !== kind) closeJobsFilterMenu(false);
+  jobsFilterMenu = kind;
+  jobsFilterMenuEl(kind)?.classList.remove("hidden");
+  jobsFilterButton(kind)?.setAttribute("aria-expanded", "true");
+  jobsFilterBoxes(kind)[0]?.focus();
+}
+
+function closeJobsFilterMenu(returnFocus: boolean) {
+  const kind = jobsFilterMenu;
+  if (!kind) return;
+  jobsFilterMenu = null;
+  jobsFilterMenuEl(kind)?.classList.add("hidden");
+  jobsFilterButton(kind)?.setAttribute("aria-expanded", "false");
+  if (returnFocus) jobsFilterButton(kind)?.focus();
+}
+
+function toggleJobsFilterMenu(kind: JobsFilterMenu) {
+  if (jobsFilterMenu === kind) closeJobsFilterMenu(true);
+  else openJobsFilterMenu(kind);
+}
+
+// ↑ / ↓ move between the options (wrapping); Space toggles natively, Enter does the same
+function onJobsFilterMenuKeydown(e: KeyboardEvent) {
+  if (!jobsFilterMenu) return;
+  const boxes = jobsFilterBoxes(jobsFilterMenu);
+  const index = boxes.findIndex(box => box === document.activeElement);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    boxes[(index + step + boxes.length) % boxes.length]?.focus();
+  } else if (e.key === "Enter" && index >= 0) {
+    e.preventDefault();
+    boxes[index].click();
+  }
+}
+
+function renderJobsFilterMenus() {
+  const sync = (kind: JobsFilterMenu, prefix: string, chosen: string[]) => {
+    const labels: string[] = [];
+    for (const box of jobsFilterBoxes(kind)) {
+      const value = box.dataset.jobsPriorityChip ?? box.dataset.jobsStatusChip ?? "";
+      box.checked = chosen.includes(value);
+      if (box.checked) labels.push(box.parentElement?.textContent?.trim() ?? value);
+    }
+    const button = jobsFilterButton(kind);
+    if (button) {
+      button.textContent = jobFilterSummary(prefix, labels);
+      button.title = labels.length > 0 ? `${prefix}: ${labels.join(", ")}` : `${prefix}: Any`;
+    }
+  };
+  sync("priority", "Priority", jobsChips.priority);
+  sync("status", "Status", jobsChips.status);
 }
 
 function clearJobsSearch() {
@@ -2741,12 +2803,7 @@ function renderJobs() {
     button?.classList.toggle("active", filter === jobsFilter);
     button?.setAttribute("aria-selected", String(filter === jobsFilter));
   }
-  document.querySelectorAll<HTMLButtonElement>("[data-jobs-priority-chip]").forEach(chip => {
-    chip.setAttribute("aria-pressed", String(jobsChips.priority.includes(chip.dataset.jobsPriorityChip as JobPriorityChip)));
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-jobs-status-chip]").forEach(chip => {
-    chip.setAttribute("aria-pressed", String(jobsChips.status.includes(chip.dataset.jobsStatusChip as JobStatusChip)));
-  });
+  renderJobsFilterMenus();
   document.getElementById("jobs-filters-clear")?.classList.toggle("hidden", !filtering);
   for (const mode of ["list", "cards"] as JobsView[]) {
     const button = document.getElementById(`jobs-view-${mode}`);
@@ -2837,6 +2894,7 @@ function closeJobs(): void {
   jobsModal()?.classList.add("hidden");
   hideJobsNewTitle();
   hideJobsDeleteConfirm();
+  closeJobsFilterMenu(false);
   jobsItemEdit = null;
   jobsItemConfirm = null;
   jobsReturnFocus?.focus();
@@ -3049,17 +3107,35 @@ document.getElementById("jobs-search")?.addEventListener("keydown", (e) => {
   focusSelectedJob();
   if (!jobsModal()?.contains(document.activeElement) || document.activeElement?.id === "jobs-search") document.getElementById("jobs-list")?.focus();
 });
-document.querySelectorAll<HTMLButtonElement>("[data-jobs-priority-chip]").forEach(chip => {
-  const value = chip.dataset.jobsPriorityChip as JobPriorityChip;
-  chip.addEventListener("click", () => {
-    setJobsChips({...jobsChips, priority: toggleJobsChip(jobsChips.priority, value)});
+document.getElementById("jobs-priority-filter")?.addEventListener("click", () => { toggleJobsFilterMenu("priority"); });
+document.getElementById("jobs-status-filter")?.addEventListener("click", () => { toggleJobsFilterMenu("status"); });
+// A tick applies at once; the menu stays open for more ticks
+document.querySelectorAll<HTMLInputElement>("[data-jobs-priority-chip]").forEach(box => {
+  const value = box.dataset.jobsPriorityChip as JobPriorityChip;
+  box.addEventListener("change", () => {
+    setJobsChips({...jobsChips, priority: box.checked ? [...jobsChips.priority.filter(c => c !== value), value] : jobsChips.priority.filter(c => c !== value)});
   });
 });
-document.querySelectorAll<HTMLButtonElement>("[data-jobs-status-chip]").forEach(chip => {
-  const value = chip.dataset.jobsStatusChip as JobStatusChip;
-  chip.addEventListener("click", () => {
-    setJobsChips({...jobsChips, status: toggleJobsChip(jobsChips.status, value)});
+document.querySelectorAll<HTMLInputElement>("[data-jobs-status-chip]").forEach(box => {
+  const value = box.dataset.jobsStatusChip as JobStatusChip;
+  box.addEventListener("change", () => {
+    setJobsChips({...jobsChips, status: box.checked ? [...jobsChips.status.filter(c => c !== value), value] : jobsChips.status.filter(c => c !== value)});
   });
+});
+for (const kind of ["priority", "status"] as JobsFilterMenu[]) {
+  const menu = document.getElementById(`jobs-${kind}-menu`);
+  menu?.addEventListener("keydown", onJobsFilterMenuKeydown);
+  // Tabbing out of the dropdown closes it; a click elsewhere is handled by the mousedown below
+  menu?.parentElement?.addEventListener("focusout", (e) => {
+    const next = (e as FocusEvent).relatedTarget;
+    if (jobsFilterMenu === kind && next instanceof Node && !menu.parentElement?.contains(next)) closeJobsFilterMenu(false);
+  });
+}
+document.addEventListener("mousedown", (e) => {
+  if (!jobsFilterMenu) return;
+  const open = document.getElementById(`jobs-${jobsFilterMenu}-menu`)?.parentElement;
+  if (open && e.target instanceof Node && open.contains(e.target)) return;
+  closeJobsFilterMenu(false);
 });
 document.getElementById("jobs-filters-clear")?.addEventListener("click", () => { clearJobsFilters(); });
 jobsModal()?.addEventListener("keydown", onJobsModalKeydown);

@@ -1363,21 +1363,52 @@ async function checkJobs(cdp, results, home, created) {
   const leftSearch = await settle(async () => await isOpen() && await cdp.evaluate(`document.activeElement !== ${byId("jobs-search")}`), "Esc leaving the empty search box");
   results.check("Esc clears a non-empty search first, İKİNCİ finds İkinci iş, and Esc on the empty box leaves it with the modal open", !!searchCleared && !!turkish && !!leftSearch);
 
-  await click(chip("priority", "high"), "the High chip");
+  const menuOpen = (kind) => cdp.evaluate(`!${byId(`jobs-${kind}-menu`)}.classList.contains("hidden")`);
+  const focusInMenu = (kind) => cdp.evaluate(`${byId(`jobs-${kind}-menu`)}.contains(document.activeElement)`);
+  const label = (kind) => text(byId(`jobs-${kind}-filter`));
+  results.check("both dropdowns read Any before filtering", await label("priority") === "Priority: Any" && await label("status") === "Status: Any");
+  await click(byId("jobs-priority-filter"), "the Priority dropdown");
+  const priorityOpen = await settle(async () => await menuOpen("priority")
+    && await cdp.evaluate(`${byId("jobs-priority-filter")}.getAttribute("aria-expanded")`) === "true"
+    && await cdp.evaluate(`document.activeElement === ${chip("priority", "high")}`), "the Priority popover with High focused");
+  results.check("clicking Priority opens its popover (aria-expanded) with the first option focused", !!priorityOpen);
+  await click(chip("priority", "high"), "the High option");
   const highOnly = await settle(async () => JSON.stringify(await shownRows()) === JSON.stringify(["ikinci-is"])
-    && JSON.stringify(await storedFilters()) === JSON.stringify({priority: ["high"], status: []}), "only the High job");
-  results.check("the High chip shows only High jobs, is pressed, and is saved in jobsFilters", !!highOnly
-    && await cdp.evaluate(`${chip("priority", "high")}.getAttribute("aria-pressed")`) === "true", {rows: await shownRows(), jobsFilters: await storedFilters()});
-  await click(chip("status", "none"), "the No session chip");
-  await click(chip("priority", "high"), "the High chip again");
+    && JSON.stringify(await storedFilters()) === JSON.stringify({priority: ["high"], status: []}) && await label("priority") === "Priority: High", "only the High job");
+  const rowTops = await cdp.evaluate(`["jobs-search", "jobs-priority-filter", "jobs-status-filter", "jobs-filters-clear"].map(id => Math.round(document.getElementById(id).getBoundingClientRect().top + document.getElementById(id).getBoundingClientRect().height / 2))`);
+  results.check("search, both dropdowns and Clear sit on one row", new Set(rowTops).size === 1, {rowTops, width: await cdp.evaluate(`${byId("jobs-filter-bar")}.getBoundingClientRect().width`)});
+  results.check("ticking High filters at once, the button reads Priority: High, jobsFilters is saved and the popover stays open", !!highOnly && await menuOpen("priority"),
+    {rows: await shownRows(), jobsFilters: await storedFilters(), label: await label("priority")});
+  fs.appendFileSync(path.join(jobsDir, `${slug}.md`), "\n");
+  await sleep(1500); // the watcher's jobs-changed re-render
+  results.check("a watcher re-render keeps the popover open with the focus inside", await menuOpen("priority") && await focusInMenu("priority"));
+  await press("ArrowDown", "ArrowDown", 40);
+  const arrowMoved = await settle(() => cdp.evaluate(`document.activeElement === ${chip("priority", "medium")}`), "Medium focused by ↓");
+  await press("Escape", "Escape", 27);
+  const escClosed = await settle(async () => !await menuOpen("priority") && await isOpen()
+    && await cdp.evaluate(`document.activeElement === ${byId("jobs-priority-filter")}`), "the popover closed by Esc");
+  results.check("↓ moves to the next option; Esc closes the popover, returns focus to its button and keeps the modal open", !!arrowMoved && !!escClosed);
+
+  await click(byId("jobs-status-filter"), "the Status dropdown");
+  await settle(() => menuOpen("status"), "the Status popover");
+  await click(chip("status", "none"), "the No session option");
+  await click(byId("jobs-priority-filter"), "the Priority dropdown again");
+  const oneAtATime = await settle(async () => await menuOpen("priority") && !await menuOpen("status"), "only the Priority popover open");
+  await press(" ", "Space", 32); // High has the focus: Space unticks it
   const noSession = await settle(async () => JSON.stringify((await shownRows()).sort()) === JSON.stringify([handSlug, "ikinci-is"].sort())
-    && JSON.stringify(await storedFilters()) === JSON.stringify({priority: [], status: ["none"]}), "the jobs without a session");
-  results.check("the No session chip leaves out the job linked to a live session and is saved", !!noSession, {rows: await shownRows(), jobsFilters: await storedFilters()});
+    && JSON.stringify(await storedFilters()) === JSON.stringify({priority: [], status: ["none"]})
+    && await label("status") === "Status: No session" && await label("priority") === "Priority: Any", "the jobs without a session");
+  results.check("one popover at a time; Space unticks High; No session leaves out the job linked to a live session",
+    !!oneAtATime && !!noSession, {rows: await shownRows(), jobsFilters: await storedFilters(), status: await label("status")});
+  await click(`document.querySelector("#jobs-modal .modal-title")`, "the modal title, outside the popover");
+  results.check("a click outside the popover closes it and keeps the modal open",
+    !!await settle(async () => !await menuOpen("priority"), "the popover closed by an outside click") && await isOpen());
   await click(byId("jobs-filters-clear"), "Clear");
   const cleared = await settle(async () => JSON.stringify(await shownRows()) === JSON.stringify(allRows)
     && JSON.stringify(await storedFilters()) === JSON.stringify({priority: [], status: []})
-    && await cdp.evaluate(`${byId("jobs-filters-clear")}.classList.contains("hidden")`), "every job back after Clear");
-  results.check("Clear restores every job in the manual order, empties jobsFilters and hides itself", !!cleared, {rows: await shownRows(), jobsFilters: await storedFilters()});
+    && await cdp.evaluate(`${byId("jobs-filters-clear")}.classList.contains("hidden")`)
+    && await label("priority") === "Priority: Any" && await label("status") === "Status: Any", "every job back after Clear");
+  results.check("Clear restores every job, empties jobsFilters, resets both labels to Any and hides itself", !!cleared, {rows: await shownRows(), jobsFilters: await storedFilters()});
 
   await click(byId("jobs-new"));
   await settle(() => cdp.evaluate(`document.activeElement === ${byId("jobs-new-title")}`), "the new job title input");

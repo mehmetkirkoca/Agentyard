@@ -25,7 +25,7 @@ describe("Jobs modal wiring", () => {
   const buttons = [
     "jobs-close", "jobs-filter-active", "jobs-filter-waiting", "jobs-filter-done", "jobs-filter-all",
     "jobs-view-list", "jobs-view-cards", "jobs-new", "jobs-item-add", "jobs-open-file", "jobs-section-open",
-    "jobs-delete", "jobs-delete-yes", "jobs-delete-no", "jobs-filters-clear",
+    "jobs-delete", "jobs-delete-yes", "jobs-delete-no", "jobs-filters-clear", "jobs-priority-filter", "jobs-status-filter",
   ];
   const inputs = ["jobs-new-title", "jobs-item-input", "jobs-search"];
   const selects = ["jobs-priority"];
@@ -523,14 +523,57 @@ describe("Jobs filter bar wiring", () => {
     return start < 0 ? "" : html.slice(start, html.indexOf('<div id="jobs-list"', start));
   };
 
-  it("puts the filter bar above the list with the search box, the chips and Clear", () => {
+  it("puts one row above the list: search, the Priority and Status dropdowns, Clear", () => {
     expect(bar().length).toBeGreaterThan(100);
     expect(html.indexOf('id="jobs-filter-bar"')).toBeGreaterThan(html.indexOf('id="jobs-filter-all"'));
     expect(bar()).toMatch(/<input id="jobs-search" class="form-input jobs-search" type="text"[^>]*placeholder="Search jobs"[^>]*aria-label="Search jobs"/);
-    const chips = (attr: string) => [...bar().matchAll(new RegExp(`<button class="jobs-filter-chip" type="button" ${attr}="([a-z]+)" aria-pressed="false">([^<]+)</button>`, "g"))].map(m => [m[1], m[2]]);
-    expect(chips("data-jobs-priority-chip")).toEqual([["high", "High"], ["medium", "Medium"], ["low", "Low"], ["none", "None"]]);
-    expect(chips("data-jobs-status-chip")).toEqual([["waiting", "Needs approval"], ["running", "Running"], ["unseen", "Unseen"], ["paused", "Paused"], ["none", "No session"]]);
+    for (const kind of ["priority", "status"]) {
+      expect(bar()).toMatch(new RegExp(`<button id="jobs-${kind}-filter" class="jobs-filter-select" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="jobs-${kind}-menu">`));
+      expect(bar()).toMatch(new RegExp(`<div id="jobs-${kind}-menu" class="jobs-filter-menu hidden" role="group" aria-label="Filter by ${kind === "priority" ? "priority" : "session status"}">`));
+    }
+    const options = (attr: string) => [...bar().matchAll(new RegExp(`<label class="jobs-filter-option"><input type="checkbox" ${attr}="([a-z]+)"><span>([^<]+)</span></label>`, "g"))].map(m => [m[1], m[2]]);
+    expect(options("data-jobs-priority-chip")).toEqual([["high", "High"], ["medium", "Medium"], ["low", "Low"], ["none", "None"]]);
+    expect(options("data-jobs-status-chip")).toEqual([["waiting", "Needs approval"], ["running", "Running"], ["unseen", "Unseen"], ["paused", "Paused"], ["none", "No session"]]);
     expect(bar()).toMatch(/<button id="jobs-filters-clear" class="jobs-filters-clear hidden" type="button">Clear<\/button>/);
+    expect(bar()).not.toContain("jobs-filter-chip");
+    expect(css).not.toContain(".jobs-filter-chip");
+  });
+
+  it("opens one popover at a time from its button and closes it on Esc, outside clicks and Tab-out", () => {
+    const block = jobsBlock();
+    expect(block).toMatch(/getElementById\("jobs-priority-filter"\)\?\.addEventListener\("click", \(\) => \{ toggleJobsFilterMenu\("priority"\); \}\)/);
+    expect(block).toMatch(/getElementById\("jobs-status-filter"\)\?\.addEventListener\("click", \(\) => \{ toggleJobsFilterMenu\("status"\); \}\)/);
+    const open = fn("openJobsFilterMenu");
+    expect(open).toMatch(/if \(jobsFilterMenu && jobsFilterMenu !== kind\) closeJobsFilterMenu\(false\);/);
+    expect(open).toContain('setAttribute("aria-expanded", "true")');
+    const close = fn("closeJobsFilterMenu");
+    expect(close).toContain('setAttribute("aria-expanded", "false")');
+    expect(close).toMatch(/if \(returnFocus\) [^;]*\.focus\(\)/);
+    expect(block).toMatch(/document\.addEventListener\("mousedown", \(e\) => \{[\s\S]{0,300}closeJobsFilterMenu\(false\)/);
+    expect(block).toContain('"focusout"');
+    expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,700}if \(jobsFilterMenu\) closeJobsFilterMenu\(true\);\s*else if \(jobsItemEdit\)/);
+    expect(fn("closeJobs")).toContain("closeJobsFilterMenu(false)");
+  });
+
+  it("moves between options with arrows and toggles with Space or Enter, applying at once", () => {
+    const keys = fn("onJobsFilterMenuKeydown");
+    expect(keys).toContain('"ArrowDown"');
+    expect(keys).toContain('"ArrowUp"');
+    expect(keys).toMatch(/e\.key === "Enter"[\s\S]{0,120}\.click\(\)/);
+    expect(jobsBlock()).toMatch(/querySelectorAll<HTMLInputElement>\("\[data-jobs-priority-chip\]"\)[\s\S]{0,300}addEventListener\("change"[\s\S]{0,200}setJobsChips\(/);
+    expect(jobsBlock()).toMatch(/querySelectorAll<HTMLInputElement>\("\[data-jobs-status-chip\]"\)[\s\S]{0,300}addEventListener\("change"[\s\S]{0,200}setJobsChips\(/);
+  });
+
+  it("labels the buttons with jobFilterSummary and syncs the boxes on every render without rebuilding them", () => {
+    const render = fn("renderJobs");
+    expect(render).toContain("renderJobsFilterMenus()");
+    const menus = fn("renderJobsFilterMenus");
+    expect(menus).toMatch(/\.textContent = jobFilterSummary\(prefix, labels\)/);
+    expect(menus).toContain('sync("priority", "Priority", jobsChips.priority)');
+    expect(menus).toContain('sync("status", "Status", jobsChips.status)');
+    expect(menus).toMatch(/\.checked = /);
+    expect(menus).toMatch(/\.textContent = /);
+    expect(menus).not.toMatch(/replaceChildren|innerHTML|createElement/);
   });
 
   it("filters live and persists only the chips as jobsFilters", () => {
@@ -540,8 +583,6 @@ describe("Jobs filter bar wiring", () => {
     expect(block).toMatch(/getElementById\("jobs-search"\)\?\.addEventListener\("input", [\s\S]{0,200}jobsSearch = [\s\S]{0,100}applyJobsFilters\(\)/);
     expect(fn("setJobsChips")).toMatch(/localStorage\.setItem\(JOBS_FILTERS_KEY, JSON\.stringify\(\{priority: chips\.priority, status: chips\.status\}\)\)/);
     expect(block).not.toMatch(/localStorage\.setItem\([^)]*jobsSearch/);
-    expect(block).toMatch(/querySelectorAll<HTMLButtonElement>\("\[data-jobs-priority-chip\]"\)[\s\S]{0,300}addEventListener\("click"/);
-    expect(block).toMatch(/querySelectorAll<HTMLButtonElement>\("\[data-jobs-status-chip\]"\)[\s\S]{0,300}addEventListener\("click"/);
   });
 
   it("uses one filtered list for rendering, arrows, Delete and the selection fallbacks", () => {
@@ -559,7 +600,6 @@ describe("Jobs filter bar wiring", () => {
     expect(render).toContain("`${visible.length} of ${inTab.length} shown · `");
     expect(render).toContain('"No jobs match the filters"');
     expect(render).toMatch(/jobs-filters-clear[\s\S]{0,200}classList\.toggle\("hidden", !filtering\)/);
-    expect(render).toMatch(/setAttribute\("aria-pressed", String\(/);
     expect(fn("clearJobsFilters")).toMatch(/jobsSearch = "";[\s\S]*setJobsChips\(\{priority: \[\], status: \[\]\}\)/);
     expect(source).toMatch(/getElementById\("jobs-filters-clear"\)\?\.addEventListener\("click", \(\) => \{ clearJobsFilters\(\); \}\)/);
   });
@@ -577,10 +617,16 @@ describe("Jobs filter bar wiring", () => {
     expect(source).toMatch(/e\.key === "Escape" && isJobsOpen\(\)[\s\S]{0,1200}document\.activeElement === searchInput[\s\S]{0,200}if \(searchInput\.value\) clearJobsSearch\(\);\s*else document\.getElementById\("jobs-list"\)\?\.focus\(\);[\s\S]{0,600}closeJobs\(\)/);
   });
 
-  it("keeps the search box narrow and the chips compact", () => {
+  it("keeps the bar on one row: a narrow search box and select-like buttons with an ellipsis", () => {
     expect(css).toMatch(/\.jobs-filter-bar \.jobs-search \{\s*width: \d+px;/);
     expect(css).toMatch(/\.jobs-filter-bar \{[^}]*flex-wrap: wrap/);
-    expect(css).toMatch(/\.jobs-filter-chip\[aria-pressed="true"\] \{/);
+    const select = /\.jobs-filter-select \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(select).toMatch(/height: 26px/);
+    expect(select).toMatch(/border: 1px solid var\(--vsc-input-border\)/);
+    expect(select).toMatch(/border-radius: 2px/);
+    expect(select).toMatch(/max-width: \d+px/);
+    expect(select).toMatch(/text-overflow: ellipsis/);
+    expect(css).toMatch(/\.jobs-filter-menu\.hidden/);
   });
 });
 

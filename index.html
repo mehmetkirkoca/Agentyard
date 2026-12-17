@@ -264,20 +264,24 @@
           <div class="jobs-main">
             <div id="jobs-filter-bar" class="jobs-filter-bar">
               <input id="jobs-search" class="form-input jobs-search" type="text" spellcheck="false" autocomplete="off" placeholder="Search jobs" aria-label="Search jobs" title="Search titles, items and notes (Ctrl+F or /)">
-              <div class="jobs-chip-group" role="group" aria-label="Filter by priority">
-                <span class="jobs-chip-label">Priority</span>
-                <button class="jobs-filter-chip" type="button" data-jobs-priority-chip="high" aria-pressed="false">High</button>
-                <button class="jobs-filter-chip" type="button" data-jobs-priority-chip="medium" aria-pressed="false">Medium</button>
-                <button class="jobs-filter-chip" type="button" data-jobs-priority-chip="low" aria-pressed="false">Low</button>
-                <button class="jobs-filter-chip" type="button" data-jobs-priority-chip="none" aria-pressed="false">None</button>
+              <div class="jobs-filter-dd">
+                <button id="jobs-priority-filter" class="jobs-filter-select" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="jobs-priority-menu">Priority: Any</button>
+                <div id="jobs-priority-menu" class="jobs-filter-menu hidden" role="group" aria-label="Filter by priority">
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-priority-chip="high"><span>High</span></label>
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-priority-chip="medium"><span>Medium</span></label>
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-priority-chip="low"><span>Low</span></label>
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-priority-chip="none"><span>None</span></label>
+                </div>
               </div>
-              <div class="jobs-chip-group" role="group" aria-label="Filter by session status">
-                <span class="jobs-chip-label">Status</span>
-                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="waiting" aria-pressed="false">Needs approval</button>
-                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="running" aria-pressed="false">Running</button>
-                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="unseen" aria-pressed="false">Unseen</button>
-                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="paused" aria-pressed="false">Paused</button>
-                <button class="jobs-filter-chip" type="button" data-jobs-status-chip="none" aria-pressed="false">No session</button>
+              <div class="jobs-filter-dd">
+                <button id="jobs-status-filter" class="jobs-filter-select" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="jobs-status-menu">Status: Any</button>
+                <div id="jobs-status-menu" class="jobs-filter-menu hidden" role="group" aria-label="Filter by session status">
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-status-chip="waiting"><span>Needs approval</span></label>
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-status-chip="running"><span>Running</span></label>
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-status-chip="unseen"><span>Unseen</span></label>
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-status-chip="paused"><span>Paused</span></label>
+                  <label class="jobs-filter-option"><input type="checkbox" data-jobs-status-chip="none"><span>No session</span></label>
+                </div>
               </div>
               <button id="jobs-filters-clear" class="jobs-filters-clear hidden" type="button">Clear</button>
             </div>

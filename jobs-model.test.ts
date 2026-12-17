@@ -3,7 +3,7 @@ import {
   addItem, editItem, removeItem, assertItemText, assertJobTitle, jobLabel, jobProgress, jobSlug, jobTemplate, linkNotice,
   mergeOrder, moveInOrder, nextJobSort, parseJob, parseJobSort, sessionUrgency, setItemDone, setPriority, setSessions,
   sortJobs, JobItem, JobSortFields,
-  jobFiltersActive, jobMatchesFilters, jobSearchTerms, parseJobFilters, sessionChip, JobFilterFields,
+  jobFilterSummary, jobFiltersActive, jobMatchesFilters, jobSearchTerms, parseJobFilters, sessionChip, JobFilterFields,
 } from "./jobs-model";
 
 const SAMPLE = [
@@ -457,5 +457,17 @@ describe("job filters", () => {
     for (const bad of [null, "", "x", "[]", "null", '{"priority":"high"}']) {
       expect(parseJobFilters(bad)).toEqual({priority: [], status: []});
     }
+  });
+});
+
+describe("jobFilterSummary", () => {
+  it("reads Any, the chosen names, or a count when the names would be too long", () => {
+    expect(jobFilterSummary("Priority", [])).toBe("Priority: Any");
+    expect(jobFilterSummary("Priority", ["High"])).toBe("Priority: High");
+    expect(jobFilterSummary("Priority", ["High", "Medium"])).toBe("Priority: High, Medium");
+    expect(jobFilterSummary("Priority", ["High", "Medium", "Low"])).toBe("Priority: 3 selected");
+    expect(jobFilterSummary("Status", ["Needs approval"])).toBe("Status: Needs approval");
+    expect(jobFilterSummary("Status", ["Needs approval", "Running"])).toBe("Status: 2 selected");
+    expect(jobFilterSummary("Status", ["Running", "Paused"], 10)).toBe("Status: 2 selected");
   });
 });

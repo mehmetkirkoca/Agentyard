@@ -317,6 +317,13 @@ export function jobMatchesFilters(job: JobFilterFields, filters: JobFilters): bo
   return true;
 }
 
+// A dropdown button's label: "Priority: Any", the chosen names, or "Status: 2 selected" past `max`.
+export function jobFilterSummary(prefix: string, labels: string[], max = 24): string {
+  if (labels.length === 0) return `${prefix}: Any`;
+  const names = `${prefix}: ${labels.join(", ")}`;
+  return labels.length > 1 && names.length > max ? `${prefix}: ${labels.length} selected` : names;
+}
+
 export function parseJobFilters(raw: string | null): JobFilterChips {
   const pick = <T extends string>(value: unknown, known: readonly T[]): T[] =>
     Array.isArray(value) ? known.filter(chip => value.includes(chip)) : [];

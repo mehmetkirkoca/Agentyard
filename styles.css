@@ -2355,6 +2355,7 @@ body {
   .jobs-sort-hint.hidden,
   .jobs-delete-confirm.hidden,
   .jobs-filters-clear.hidden,
+  .jobs-filter-menu.hidden,
   .jobs-detail.hidden {
     display: none;
   }
@@ -2404,35 +2405,77 @@ body {
     font-size: 12px;
   }
 
-  .jobs-chip-group {
-    @apply flex flex-wrap items-center;
-    gap: 4px;
+  .jobs-filter-dd {
+    position: relative;
   }
 
-  .jobs-chip-label {
-    margin-right: 2px;
-    color: var(--vsc-fg-muted);
-  }
-
-  .jobs-filter-chip {
-    padding: 1px 8px;
-    border-radius: 10px;
-    color: var(--vsc-fg-muted);
-    border: 1px solid var(--vsc-border-strong);
-  }
-
-  .jobs-filter-chip:hover {
+  .jobs-filter-select {
+    @apply truncate;
+    display: block;
+    height: 26px;
+    max-width: 170px;
+    padding: 0 22px 0 8px;
+    font-size: 12px;
+    text-align: left;
+    text-overflow: ellipsis;
     color: var(--vsc-fg);
-    background-color: var(--vsc-hover);
+    background-color: var(--vsc-input);
+    border: 1px solid var(--vsc-input-border);
+    border-radius: 2px;
+    position: relative;
   }
 
-  .jobs-filter-chip[aria-pressed="true"] {
-    color: var(--vsc-fg-strong);
-    background-color: var(--vsc-active-focus);
+  .jobs-filter-select::after {
+    content: "▾";
+    position: absolute;
+    right: 7px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--vsc-fg-muted);
+  }
+
+  .jobs-filter-select:hover {
+    border-color: var(--vsc-widget-border);
+  }
+
+  .jobs-filter-select:focus-visible,
+  .jobs-filter-select[aria-expanded="true"] {
+    outline: none;
     border-color: var(--vsc-focus);
   }
 
-  .jobs-filter-chip:focus-visible,
+  .jobs-filter-menu {
+    @apply flex flex-col;
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 0;
+    z-index: 20;
+    min-width: 100%;
+    padding: 4px 0;
+    white-space: nowrap;
+    background-color: var(--vsc-widget);
+    border: 1px solid var(--vsc-widget-border);
+    border-radius: 3px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  }
+
+  .jobs-filter-option {
+    @apply flex items-center cursor-pointer;
+    gap: 8px;
+    padding: 3px 10px;
+    font-size: 12px;
+    color: var(--vsc-fg);
+  }
+
+  .jobs-filter-option:hover,
+  .jobs-filter-option:focus-within {
+    background-color: var(--vsc-menu-hover);
+  }
+
+  .jobs-filter-option input {
+    accent-color: var(--vsc-button);
+  }
+
   .jobs-filters-clear:focus-visible {
     outline: 1px solid var(--vsc-focus);
     outline-offset: 1px;
