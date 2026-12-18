@@ -175,6 +175,11 @@ describe("job context hook", () => {
     expect(lines[1]).toContain('job "b-slug"');
   });
 
+  it("reads its whole input, so a large payload never breaks the writer's pipe", () => {
+    const env = {...process.env, AGENTYARD_SESSION_ID: ""};
+    expect(execFileSync("sh", ["-c", buildJobContextCommand(jobs, skill)], {input: "x".repeat(1_000_000), env, encoding: "utf8"})).toBe("");
+  });
+
   it("runs on every session start, apart from the status hooks", () => {
     const settings = buildHookSettings("/st/u.jsonl", {jobContextCommand: "job-cmd"}) as any;
     expect(settings.hooks.SessionStart).toEqual([{hooks: [{type: "command", command: "job-cmd", timeout: 10}]}]);

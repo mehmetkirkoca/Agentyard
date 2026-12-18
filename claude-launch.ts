@@ -99,7 +99,8 @@ END { if (!linked || fm) exit
  * are read each time, so a link made later counts from the next start. Prints nothing without a job.
  */
 export function buildJobContextCommand(jobsDir: string, skillFile: string): string {
-  return `[ -n "$AGENTYARD_SESSION_ID" ] && for f in ${quotePath(jobsDir)}/*.md; do [ -f "$f" ] && ` +
+  // Reads the hook's JSON to the end first: exiting before it is written breaks the writer's pipe (EPIPE)
+  return `cat >/dev/null; [ -n "$AGENTYARD_SESSION_ID" ] && for f in ${quotePath(jobsDir)}/*.md; do [ -f "$f" ] && ` +
     `AGENTYARD_JOBS_SKILL=${quotePath(skillFile)} awk '${JOB_CONTEXT_AWK}' "$f"; done; exit 0`;
 }
 
