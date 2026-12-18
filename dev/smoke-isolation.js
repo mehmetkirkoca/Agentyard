@@ -1530,6 +1530,16 @@ async function checkJobs(cdp, results, home, created) {
   await click(byId("jobs-delete-no"), "No");
   const noKept = await settle(async () => !await confirmShown(), "the confirmation cancelled by No");
   results.check("No cancels the confirmation and keeps the file", !!noKept && readJob(delSlug) !== null);
+  results.check("a job without sessions offers no session delete", await cdp.evaluate(`${byId("jobs-delete-sessions-row")}.classList.contains("hidden")`));
+  await click(modalRow(slug), "the linked job");
+  await settle(async () => await text(byId("jobs-detail-title")) !== delTitle, "the linked job selected");
+  await click(byId("jobs-delete"), "Delete job");
+  await settle(() => confirmShown(), "the confirmation of the linked job");
+  results.check("a linked job offers to delete its session too, not ticked",
+    (await text(byId("jobs-delete-sessions-text"))).startsWith("Also delete its session") && !await cdp.evaluate(`${byId("jobs-delete-sessions")}.checked`), await text(byId("jobs-delete-sessions-text")));
+  await click(byId("jobs-delete-no"), "No");
+  await click(modalRow(delSlug), "the job to delete");
+  await settle(async () => await text(byId("jobs-detail-title")) === delTitle, "the job to delete selected again");
   const delToastsBefore = (await toasts()).length;
   await click(byId("jobs-delete"), "Delete job");
   await settle(() => confirmShown(), "the confirmation from the button");

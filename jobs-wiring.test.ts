@@ -30,6 +30,7 @@ describe("Jobs modal wiring", () => {
   ];
   const inputs = ["jobs-new-title", "jobs-item-input", "jobs-search", "jobs-title-input"];
   const selects = ["jobs-priority"];
+  const checkboxes = ["jobs-delete-sessions"];
 
   it("has every Jobs element id in index.html", () => {
     for (const id of [...buttons, ...inputs, ...selects, "jobs-modal", "jobs-list", "jobs-detail", "jobs-empty"]) {
@@ -47,7 +48,7 @@ describe("Jobs modal wiring", () => {
 
   it("finds no Jobs button or input without a wiring assertion", () => {
     const found = [...html.matchAll(/<(?:button|input|select|textarea)\b[^>]*\bid="(jobs-[a-z-]+)"/g)].map(m => m[1]);
-    expect(found.sort()).toEqual([...buttons, ...inputs, ...selects].sort());
+    expect(found.sort()).toEqual([...buttons, ...inputs, ...selects, ...checkboxes].sort());
   });
 
   it.each(buttons)("renderer.ts attaches a click listener to #%s", (id) => {
@@ -392,6 +393,16 @@ describe("Jobs delete wiring", () => {
     expect(show).toContain('classList.remove("hidden")');
     expect(jobsBlock()).not.toMatch(/\b(confirm|alert|prompt)\(/);
     expect(jobsBlock()).not.toContain("innerHTML");
+  });
+
+  it("deletes the linked sessions only when ticked, after the job, and warns about worktrees", () => {
+    expect(html).toMatch(/<input id="jobs-delete-sessions" type="checkbox">/);
+    const show = fn("showJobsDeleteConfirm");
+    expect(show).toMatch(/"jobs-delete-sessions"\) as HTMLInputElement\)\.checked = false/);
+    expect(show).toMatch(/SessionType\.WORKTREE[\s\S]*not committed or pushed/);
+    const del = fn("deleteJobFromConfirm");
+    expect(del).toMatch(/\.checked \? jobsDeleteSessions : \[\]/);
+    expect(del.indexOf('send("delete-session", id)')).toBeGreaterThan(del.indexOf('jobsError("jobs-delete", error)'));
   });
 
   it("wires Delete job, Yes and No", () => {

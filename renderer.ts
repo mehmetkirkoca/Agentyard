@@ -2198,6 +2198,8 @@ let jobsItemBusy = false;
 let jobsPriorityWriting = false;
 let jobsPriorityRequested: {slug: string; priority: JobPriority | null} | null = null;
 let jobsDeleteSlug: string | null = null;
+// The linked sessions named in the delete confirmation: only those are deleted with the job
+let jobsDeleteSessions: string[] = [];
 let jobsDeleting = false;
 // The job whose title is being edited inline; the file name (slug) never changes with the title
 let jobsTitleEditSlug: string | null = null;
@@ -3093,6 +3095,14 @@ function showJobsDeleteConfirm(slug: string) {
   if (!job || !box || !text) return;
   jobsDeleteSlug = slug;
   text.textContent = `Delete "${job.title}" permanently?`;
+  const linked = job.sessions.flatMap(id => sessions.get(id) ?? []);
+  jobsDeleteSessions = linked.map(session => session.id);
+  (document.getElementById("jobs-delete-sessions") as HTMLInputElement).checked = false;
+  document.getElementById("jobs-delete-sessions-row")?.classList.toggle("hidden", linked.length === 0);
+  const worktrees = linked.filter(session => session.config.sessionType === SessionType.WORKTREE).map(session => session.name);
+  document.getElementById("jobs-delete-sessions-text")!.textContent =
+    (linked.length === 1 ? `Also delete its session "${linked[0].name}"` : `Also delete its ${linked.length} sessions`)
+    + (worktrees.length ? `. ⚠ Also removes the git worktree and branch of ${worktrees.join(", ")}, with any work not committed or pushed` : "");
   box.classList.remove("hidden");
   document.getElementById("jobs-delete-no")?.focus();
 }
@@ -3116,6 +3126,7 @@ async function deleteJobFromConfirm(): Promise<void> {
   const visible = visibleJobViews().map(view => view.job.slug);
   const index = visible.indexOf(slug);
   const next = index >= 0 ? visible[index + 1] ?? visible[index - 1] ?? null : null;
+  const withSessions = (document.getElementById("jobs-delete-sessions") as HTMLInputElement).checked ? jobsDeleteSessions : [];
   jobsDeleting = true;
   jobsDeleteNext = next;
   try {
@@ -3130,6 +3141,8 @@ async function deleteJobFromConfirm(): Promise<void> {
   }
   jobsDeleting = false;
   jobsDeleteNext = null;
+  // session-deleted then takes each one out of the sidebar and the panes
+  for (const id of withSessions) window.agentyard.send("delete-session", id);
   saveJobsOrder(jobsOrder().filter(s => s !== slug));
   if (jobsSelectedSlug === slug || !jobsData.some(job => job.slug === jobsSelectedSlug)) jobsSelectedSlug = next;
   hideJobsDeleteConfirm();
