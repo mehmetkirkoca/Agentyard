@@ -117,6 +117,7 @@ function seedHome(home) {
   // It reports the PTY size it was started with ("rows cols"): the Learn assistant's first fit.
   fs.writeFileSync(stub, `#!/bin/bash
 if [ "$1" = mcp ]; then echo "No MCP servers configured."; exit 0; fi
+if [ "$1" = -p ]; then cat > /dev/null; echo '{"structured_output":{"findings":[{"value":"Ödeme","reason":"smoke finding"}]}}'; exit 0; fi
 printf 'STUB_START %s\\n' "$*" >> "$HOME/${STUB_ARGS_LOG}"
 [[ "$*" =~ [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} ]]
 printf '\\r\\n${STUB_MARK} %s size=%s\\r\\n' "\${BASH_REMATCH[0]}" "$(stty size)"
@@ -1151,6 +1152,26 @@ async function checkJobs(cdp, results, home, created) {
   const linkToasts = (await toasts()).slice(toastsBefore);
   results.check("without the central skill the link still succeeds, with a warning toast and no skill symlink",
     linkToasts.some(t => t.kind.includes("toast-warning") && t.text.includes("agentyard-jobs")) && !linkToasts.some(t => t.kind.includes("toast-error")) && !skillLinks.some(isLink), linkToasts);
+
+  // ---- Share from the row: Claude's review (the stub's answer), then Save file is enabled
+  await ctrlShiftO();
+  await settle(() => isOpen(), "Jobs open for sharing");
+  await click(`${modalRow(slug)}?.querySelector(".jobs-row-share")`, "the row's Share button");
+  const shareOpen = await settle(() => cdp.evaluate(`!${byId("share-modal")}.classList.contains("hidden")`), "the Share window");
+  results.check("Share on a list row opens the window with Save file disabled", !!shareOpen && await cdp.evaluate(`${byId("share-save")}.disabled`) && await text(byId("share-title")) === `Share "${title}"`);
+  await click(byId("share-review"));
+  const reviewed = await settle(() => cdp.evaluate(`!${byId("share-save")}.disabled`), "the review", 20000);
+  results.check("Review with Claude lists the finding and enables Save file", !!reviewed && (await text(byId("share-findings"))).includes("smoke finding"), await text(byId("share-findings")));
+  if (process.env.SMOKE_SHARE_SCREENSHOT) {
+    const shot = await cdp.send("Page.captureScreenshot", {format: "png"});
+    fs.writeFileSync(process.env.SMOKE_SHARE_SCREENSHOT, Buffer.from(shot.data, "base64"));
+  }
+  await click(byId("share-notes"));
+  results.check("another selection needs another review", await cdp.evaluate(`${byId("share-save")}.disabled`));
+  await press("Escape", "Escape", 27);
+  results.check("Escape closes Share and leaves Jobs open", await cdp.evaluate(`${byId("share-modal")}.classList.contains("hidden")`) && await isOpen());
+  await click(byId("jobs-close"));
+  await settle(async () => !await isOpen(), "Jobs closed after sharing");
 
   // ---- ✓ Linked unlinks
   await click(linkButton(title), "✓ Linked");

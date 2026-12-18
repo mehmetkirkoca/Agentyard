@@ -2536,7 +2536,7 @@ body {
 
   .jobs-row {
     display: grid;
-    grid-template-columns: var(--jobs-num-w, 2ch) minmax(0, 30fr) minmax(0, 9fr) minmax(0, 22fr) minmax(0, 27fr) minmax(0, 10fr);
+    grid-template-columns: var(--jobs-num-w, 2ch) minmax(0, 30fr) minmax(0, 9fr) minmax(0, 22fr) minmax(0, 27fr) minmax(0, 10fr) 44px;
     align-items: center;
     gap: 12px;
     width: 100%;
@@ -2738,6 +2738,62 @@ body {
     color: var(--vsc-fg-strong);
   }
 
+  .jobs-row-share {
+    padding: 1px 0;
+    border-radius: 4px;
+    font-size: 11px;
+    text-align: center;
+    color: var(--vsc-fg-muted);
+  }
+
+  .jobs-row-share:hover {
+    color: var(--vsc-fg);
+    background-color: var(--vsc-input-border);
+  }
+
+  .share-modal {
+    max-width: 620px;
+  }
+
+  .share-list {
+    @apply flex flex-col;
+    gap: 8px;
+    margin: 10px 0;
+    font-size: 13px;
+  }
+
+  .share-option,
+  .share-row {
+    @apply flex items-center;
+    gap: 8px;
+    font-size: 13px;
+  }
+
+  .share-row > :first-child {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .share-indent {
+    padding-left: 22px;
+  }
+
+  .share-hint {
+    margin: 10px 0;
+    font-size: 12px;
+    color: var(--vsc-fg-muted);
+  }
+
+  .share-actions {
+    @apply flex justify-end;
+    gap: 8px;
+  }
+
+  #share-result.hidden {
+    display: none;
+  }
+
   .jobs-count {
     min-width: 30px;
     font-size: 11px;
@@ -2856,13 +2912,15 @@ body {
   }
 
   .jobs-detail-title-row {
-    @apply flex items-center;
+    @apply flex flex-wrap items-center;
     gap: 8px;
   }
 
+  /* The title takes the first line with the pencil; the buttons go below it */
   .jobs-detail-title {
-    @apply flex-1;
+    flex: 1 0 calc(100% - 40px);
     min-width: 0;
+    max-width: calc(100% - 40px);
     margin: 0;
     font-size: 16px;
     font-weight: 600;

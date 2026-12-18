@@ -26,7 +26,7 @@ describe("Jobs modal wiring", () => {
     "jobs-close", "jobs-filter-active", "jobs-filter-waiting", "jobs-filter-done", "jobs-filter-all",
     "jobs-view-list", "jobs-view-cards", "jobs-new", "jobs-item-add", "jobs-open-file", "jobs-section-open",
     "jobs-delete", "jobs-delete-yes", "jobs-delete-no", "jobs-filters-clear", "jobs-priority-filter", "jobs-status-filter",
-    "jobs-title-edit",
+    "jobs-title-edit", "jobs-share", "jobs-import",
   ];
   const inputs = ["jobs-new-title", "jobs-item-input", "jobs-search", "jobs-title-input"];
   const selects = ["jobs-priority"];
@@ -296,7 +296,7 @@ describe("Jobs priority wiring", () => {
 
   it("adds the Priority column to the list header", () => {
     expect(jobsBlock()).toMatch(/"Job"[\s\S]{0,400}"Priority"[\s\S]{0,400}"Progress"[\s\S]{0,400}"Next item"[\s\S]{0,400}"Sessions"/);
-    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: var\(--jobs-num-w, 2ch\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\);/);
+    expect(css).toMatch(/\.jobs-row \{[^}]*grid-template-columns: var\(--jobs-num-w, 2ch\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) minmax\(0, \d+fr\) 44px;/);
   });
 
   it("colours the badges red, amber and grey", () => {
@@ -869,5 +869,31 @@ describe("Jobs main-process wiring", () => {
 
   it("passes the session status to linkSessionToJob so no notice is pasted over an approval prompt", () => {
     expect(mainHandler("jobs-link-session")).toMatch(/linkSessionToJob\([\s\S]*status: session\.status/);
+  });
+});
+
+describe("Job share and import wiring", () => {
+  it.each(["jobs-share", "jobs-import", "share-review", "share-save", "share-close", "share-word-add", "import-save", "import-close"])("#%s is a button with a click handler", id => {
+    expect(html).toMatch(new RegExp(`<button id="${id}"`));
+    expect(source).toContain(`document.getElementById("${id}")?.addEventListener("click"`);
+  });
+
+  it("has a Share button on every row of the list that does not select the row", () => {
+    const row = source.slice(source.indexOf("function buildJobRow("), source.indexOf("function buildJobCard("));
+    expect(row).toMatch(/e\.stopPropagation\(\);\s*void openShare\(view\.job\.slug\)/);
+  });
+
+  it("needs a new review before saving when the selection changes", () => {
+    expect(html).toMatch(/<button id="share-save" [^>]*disabled>/);
+    const reset = source.slice(source.indexOf("function resetShareReview("), source.indexOf("function shareCheckbox("));
+    expect(reset).toContain('("share-save").disabled = true');
+    expect(source).toContain('box.addEventListener("change", resetShareReview)');
+    expect(source).toContain('getElementById("share-notes")?.addEventListener("change", resetShareReview)');
+  });
+
+  it("saves only reviewed content, readable by its owner only, and logs nothing", () => {
+    const block = mainSource.slice(mainSource.indexOf("// Sharing a job"), mainSource.indexOf("// Learn (Ctrl+Shift+L)"));
+    expect(mainHandler("share-save")).toMatch(/hide\(draft\.content, actions\)[\s\S]*writePrivateFile/);
+    expect(block).not.toContain("console.");
   });
 });

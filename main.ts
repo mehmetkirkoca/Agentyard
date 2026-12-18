@@ -19,7 +19,7 @@ import {appHome, centralSessionsDir, claudeProjectFolder, hookSettingsPath, jobs
 import {parseClaudeLimits, ToolLimits} from "./usage-limits";
 import {legacyUserDataDir, runDataMigration} from "./data-migration";
 import {buildEditorLaunch, DEFAULT_EDITOR_ID, editorEnv} from "./editor-launch";
-import {addWorktree, applyPatch, diffAgainstBranch, getBranches, getCurrentBranch} from "./git-utils";
+import {addWorktree, applyPatch, diffAgainstBranch, getBranches, getCurrentBranch, getUnsharedWork} from "./git-utils";
 import {ensurePrivateDir, writePrivateFile} from "./private-files";
 import {createTrustedIpc, hardenNavigation} from "./window-security";
 import {assertExternalUrl, assertMcpConfig, assertRelPath, checkInputArgs, isKnownSessionId} from "./ipc-validation";
@@ -36,6 +36,9 @@ import {deleteCentralSkill, listCentralSkills, saveCentralSkill, toggleProjectSk
 import {createConcept, deleteConcept, ensureLearnDir, INSTRUCTIONS_FILE, learnSignature, listLearn, readLearnFile, saveLearnFile} from "./learn-store";
 import {ASSISTANT_INSTRUCTIONS, assistantShellArgs, buildAssistantCommand, buildContextMessage, LearnContext, localDateStamp, ptySize, resolveLearnContext, toSingleLine} from "./learn-assistant";
 import {JOBS_SKILL, linkSessionToJob} from "./jobs-link";
+import {importShare} from "./share-import";
+import {packShare, readShare, SharePackage, ShareSource, unpackShare} from "./share-package";
+import {Action, askClaude, countOf, hide, review, ShareContent} from "./share-review";
 import {addJobItem, createJob, deleteJob, editJobItem, ensureJobsDir, jobsSignature, listJobs, removeJobItem, setJobPriority, setJobTitle, toggleJobItem, unlinkSession} from "./jobs-store";
 import {isTerminalReportOnly, nextStatus, parseHookEvents, statusOnAppQuit, statusOnUserInput, statusOnView} from "./session-status";
 import {BRACKETED_PASTE_MODE_ENABLE, isTerminalReady} from "./terminal-utils";
@@ -2350,6 +2353,127 @@ trustedIpc.handle("jobs-open-file", async (_event, slug: unknown): Promise<{ok: 
     return {ok: false, error: error instanceof Error ? error.message : String(error)};
   }
 });
+
+// Sharing a job (share-*.ts). What Claude reviewed is kept here until it is saved, so the file holds
+// exactly that. Errors go to the renderer only; they and the findings are never logged.
+let shareDraft: {content: ShareContent; sources: ShareSource[]; jobFile: string; slug: string} | null = null;
+let shareAbort: AbortController | null = null;
+let shareImport: SharePackage | null = null;
+
+type ShareResult<T> = ({ok: true} & T) | {ok: false; error: string};
+
+async function shareResult<T>(body: () => Promise<T>): Promise<ShareResult<T>> {
+  try {
+    return {ok: true, ...await body()};
+  } catch (error) {
+    return {ok: false, error: error instanceof Error ? error.message : String(error)};
+  }
+}
+
+function jobToShare(slug: unknown) {
+  const job = listJobs(readyJobsDir()).find(j => j.slug === slug);
+  if (!job) throw new Error("The job was not found");
+  return job;
+}
+
+function dropShareDraft(): void {
+  shareAbort?.abort();
+  shareAbort = null;
+  shareDraft = null;
+}
+
+trustedIpc.handle("share-info", (_event, slug: unknown) => shareResult(async () => {
+  const job = jobToShare(slug);
+  const sessions = await Promise.all(job.sessions.map(async id => {
+    const session = getPersistedSessions().find(s => s.id === id);
+    if (!session) return {id, name: id, blocked: "Session not found"};
+    const base = {id, name: session.name};
+    if (session.config.codingAgent !== "claude") return {...base, blocked: "Only Claude sessions can be shared"};
+    const file = sessionTranscriptFile(session);
+    if (!file) return {...base, blocked: "No messages yet"};
+    const dir = session.worktreePath || session.linkedDir || session.config.projectDir;
+    const text = await fs.promises.readFile(file, "utf8");
+    return {
+      ...base,
+      size: text.length,
+      compacted: text.includes('"subtype":"compact_boundary"'),
+      folder: path.basename(dir),
+      branch: await getCurrentBranch(dir),
+      work: await getUnsharedWork(dir),
+    };
+  }));
+  return {title: job.title, sessions};
+}));
+
+trustedIpc.handle("share-review", (_event, slug: unknown, chosen: {id: string; includeHistory: boolean}[], includeNotes: boolean) => shareResult(async () => {
+  dropShareDraft();
+  const abort = shareAbort = new AbortController();
+  const job = jobToShare(slug);
+  const sessions = getPersistedSessions();
+  const sources = await Promise.all(chosen.filter(c => job.sessions.includes(c.id)).map(async ({id, includeHistory}): Promise<ShareSource> => {
+    const session = sessions.find(s => s.id === id);
+    const transcriptFile = session && sessionTranscriptFile(session);
+    if (!session || !transcriptFile) throw new Error("A conversation was not found");
+    const dir = session.worktreePath || session.linkedDir || session.config.projectDir;
+    return {
+      name: session.name, sessionUuid: session.sessionUuid, transcriptFile, includeHistory: includeHistory === true, dir,
+      repoDir: session.worktreePath ? session.config.projectDir : undefined,
+      branch: await getCurrentBranch(dir),
+    };
+  }));
+  const content = readShare(job.file, sources, includeNotes === true, os.homedir());
+  const findings = await review(content, part => askClaude(part, abort.signal));
+  if (abort.signal.aborted) throw new Error("The review was canceled");
+  shareDraft = {content, sources, jobFile: job.file, slug: job.slug};
+  return {findings};
+}));
+
+// How often a word the user wants to hide occurs in what was reviewed
+trustedIpc.handle("share-count", (_event, word: string) => shareResult(async () => ({count: shareDraft ? countOf(shareDraft.content, word) : 0})));
+
+trustedIpc.handle("share-save", (_event, actions: {value: string; action: Action}[]) => shareResult(async () => {
+  const draft = shareDraft;
+  if (!draft) throw new Error("Review the job first");
+  const data = packShare(hide(draft.content, actions), draft.jobFile, draft.sources);
+  const result = await dialog.showSaveDialog(mainWindow, {defaultPath: path.join(os.homedir(), `${draft.slug}.agentyard-job`)});
+  if (result.canceled || !result.filePath) return {path: null};
+  writePrivateFile(result.filePath, data);
+  dropShareDraft();
+  return {path: result.filePath};
+}));
+
+trustedIpc.handle("share-cancel", () => { dropShareDraft(); });
+
+trustedIpc.handle("share-import-open", () => shareResult(async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openFile"],
+    filters: [{name: "Agentyard job", extensions: ["agentyard-job"]}, {name: "All files", extensions: ["*"]}],
+  });
+  if (result.canceled || !result.filePaths[0]) return {share: null};
+  shareImport = unpackShare(await fs.promises.readFile(result.filePaths[0]));
+  const {job, folders, sessions} = shareImport;
+  return {share: {title: job.title, folders, sessions: sessions.map(s => s.name)}};
+}));
+
+trustedIpc.handle("share-import-save", (_event, dirs: string[]) => shareResult(async () => {
+  if (!shareImport) throw new Error("Choose a file first");
+  const job = importShare(shareImport, dirs, {
+    jobsDir: readyJobsDir(),
+    home: os.homedir(),
+    created: localDateStamp(new Date()),
+    firstNumber: getNextSessionNumber(),
+    save: added => {
+      const next = assignProjects([...getPersistedSessions(), ...added], getProjects(), uuidv4);
+      saveProjects(next.projects);
+      savePersistedSessions(next.sessions);
+      mainWindow.webContents.send("projects-updated", next.projects);
+      mainWindow.webContents.send("sessions-updated", next.sessions, buildSessionRuntime(next.sessions, lastExternallyOpen));
+    },
+  });
+  shareImport = null;
+  sendJobsChanged();
+  return {slug: job.slug};
+}));
 
 // Learn (Ctrl+Shift+L): the file store in ~/.agentyard/learn/, a watcher while the modal is open and
 // one long-lived assistant (Claude Code in that folder). Decisions live in learn-store.ts / learn-assistant.ts.

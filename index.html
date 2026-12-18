@@ -256,6 +256,7 @@
             <button id="jobs-view-cards" class="jobs-view-btn" type="button" aria-pressed="false"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="1.5" width="4.5" height="4.5" rx="1"/><rect x="8" y="1.5" width="4.5" height="4.5" rx="1"/><rect x="1.5" y="8" width="4.5" height="4.5" rx="1"/><rect x="8" y="8" width="4.5" height="4.5" rx="1"/></svg><span>Cards</span></button>
           </div>
           <input id="jobs-new-title" class="form-input jobs-new-title hidden" type="text" spellcheck="false" autocomplete="off" maxlength="200" placeholder="Job title (Enter creates, Esc cancels)">
+          <button id="jobs-import" class="learn-small-btn" title="Add a job a teammate shared with you">Import</button>
           <button id="jobs-new" class="btn-primary jobs-new-btn">+ New job</button>
           <kbd class="jobs-kbd">Ctrl+Shift+O</kbd>
           <button id="jobs-close" class="session-modal-close" title="Close (Esc)" aria-label="Close">×</button>
@@ -295,6 +296,7 @@
                 <h3 id="jobs-detail-title" class="jobs-detail-title" title="Double-click to rename"></h3>
                 <input id="jobs-title-input" class="form-input jobs-title-input hidden" type="text" spellcheck="false" autocomplete="off" maxlength="200" aria-label="Job title">
                 <button id="jobs-title-edit" class="jobs-title-edit" type="button" title="Rename (F2)" aria-label="Rename job">✎</button>
+                <button id="jobs-share" class="learn-small-btn" title="Save this job and its sessions to a file for a teammate">Share</button>
                 <button id="jobs-open-file" class="learn-small-btn" title="Open the job file in the editor">Open file</button>
                 <button id="jobs-delete" class="learn-small-btn jobs-delete-btn" title="Delete this job permanently (Del)">Delete job</button>
               </div>
@@ -340,6 +342,41 @@
           <span id="jobs-sort-hint" class="jobs-sort-hint hidden"></span>
           <span class="jobs-header-spacer"></span>
           <span>Progress = checked items / all items</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="share-modal" class="modal-overlay hidden">
+      <div class="modal share-modal" role="dialog" aria-labelledby="share-title">
+        <h2 id="share-title" class="modal-title"></h2>
+        <div id="share-sessions" class="share-list"></div>
+        <label class="share-option"><input id="share-notes" type="checkbox" checked><span>Notes</span></label>
+        <div id="share-result" class="hidden">
+          <div id="share-summary" class="jobs-section-label"></div>
+          <div id="share-findings" class="share-list"></div>
+          <div class="jobs-add-row">
+            <input id="share-word" class="form-input jobs-item-input" type="text" spellcheck="false" autocomplete="off" placeholder="Hide a word…" aria-label="Hide a word">
+            <button id="share-word-add" class="btn-secondary jobs-item-add">Add</button>
+          </div>
+        </div>
+        <p class="share-hint">Claude reads what would be shared and lists private data. It can miss some: change any real password that appeared in a session.</p>
+        <div class="share-actions">
+          <button id="share-close" class="btn-secondary">Cancel</button>
+          <button id="share-review" class="btn-secondary">Review with Claude</button>
+          <button id="share-save" class="btn-primary" disabled>Save file</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="import-modal" class="modal-overlay hidden">
+      <div class="modal share-modal" role="dialog" aria-labelledby="import-title">
+        <h2 id="import-title" class="modal-title"></h2>
+        <div id="import-sessions" class="share-hint"></div>
+        <div id="import-folders" class="share-list"></div>
+        <p class="share-hint">Only import files from people you trust.</p>
+        <div class="share-actions">
+          <button id="import-close" class="btn-secondary">Cancel</button>
+          <button id="import-save" class="btn-primary">Import</button>
         </div>
       </div>
     </div>

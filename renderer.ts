@@ -1325,6 +1325,10 @@ window.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (!document.getElementById("learn-new-form")?.classList.contains("hidden")) hideLearnNewForm();
     else void closeLearn();
+  } else if (e.key === "Escape" && isShareOpen()) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeShare();
   } else if (e.key === "Escape" && isJobsOpen()) {
     e.preventDefault();
     e.stopPropagation();
@@ -2495,6 +2499,14 @@ function buildJobRow(view: JobRowView, position: number): HTMLElement {
   priority.append(jobPriorityBadge(view.job.priority));
 
   row.append(jobsEl("span", "jobs-row-num", String(position)), name, priority, progress, jobsTruncated("jobs-next", view.next), dots);
+  // A span: the row is a button itself. The keyboard has the Share button in the detail pane
+  const share = jobsEl("span", "jobs-row-share", "Share");
+  share.title = "Save this job and its sessions to a file for a teammate";
+  share.addEventListener("click", (e) => {
+    e.stopPropagation();
+    void openShare(view.job.slug);
+  });
+  row.append(share);
   row.addEventListener("click", () => selectJob(view.job.slug));
   attachJobDrag(row, view.job.slug);
   return row;
@@ -3376,6 +3388,208 @@ function onJobsListKeydown(e: KeyboardEvent) {
 
 document.getElementById("jobs-list")?.addEventListener("keydown", onJobsListKeydown);
 
+// Share and Import: windows above the Jobs modal. A file can only be saved after Claude reviewed
+// exactly what is selected; another selection needs another review.
+interface ShareSession { id: string; name: string; blocked?: string; size: number; compacted: boolean; folder: string; branch: string; work?: {unpushed: number; uncommitted: number} }
+type ShareReply<T> = ({ok: true} & T) | {ok: false; error: string};
+
+let shareSlug: string | null = null;
+let shareFindings: {value: string; reason: string; count: number; action: "mask" | "remove" | "keep"}[] = [];
+// Counts up when the window closes or the selection changes, so a late answer is dropped
+let shareRun = 0;
+let importDirs: string[] = [];
+
+const shareEl = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+function isShareOpen(): boolean {
+  return ["share-modal", "import-modal"].some(id => !shareEl(id).classList.contains("hidden"));
+}
+
+// undefined after an error, which is shown
+async function shareCall<T>(channel: string, ...args: unknown[]): Promise<T | undefined> {
+  const reply = await window.agentyard.invoke(channel, ...args) as ShareReply<T>;
+  if (reply.ok) return reply;
+  showToast(reply.error, "error");
+  return undefined;
+}
+
+function closeShare() {
+  for (const id of ["share-modal", "import-modal"]) shareEl(id).classList.add("hidden");
+  resetShareReview();
+  if (isJobsOpen()) focusSelectedJob();
+}
+
+function resetShareReview() {
+  shareRun++;
+  shareFindings = [];
+  shareEl("share-findings").replaceChildren();
+  shareEl("share-result").classList.add("hidden");
+  shareEl<HTMLButtonElement>("share-save").disabled = true;
+  const button = shareEl<HTMLButtonElement>("share-review");
+  button.disabled = false;
+  button.textContent = "Review with Claude";
+  void window.agentyard.invoke("share-cancel");
+}
+
+function shareCheckbox(label: string, data: Record<string, string>, checked: boolean): HTMLLabelElement {
+  const row = jobsEl("label", "share-option");
+  const box = jobsEl("input", "");
+  box.type = "checkbox";
+  box.checked = checked;
+  Object.assign(box.dataset, data);
+  box.addEventListener("change", resetShareReview);
+  row.append(box, jobsEl("span", "", label));
+  return row;
+}
+
+async function openShare(slug: string): Promise<void> {
+  const info = await shareCall<{title: string; sessions: ShareSession[]}>("share-info", slug);
+  if (!info) return;
+  resetShareReview();
+  shareSlug = slug;
+  shareEl("share-title").textContent = `Share "${info.title}"`;
+  shareEl<HTMLInputElement>("share-notes").checked = true;
+  shareEl("share-sessions").replaceChildren(...info.sessions.flatMap(s => {
+    const row = shareCheckbox(s.blocked ? `${s.name} (${s.blocked})` : s.name, {shareSession: s.id}, !s.blocked);
+    if (s.blocked) {
+      row.querySelector("input")!.disabled = true;
+      return [row];
+    }
+    const place = [s.folder, s.branch, `${(s.size / 1e6).toFixed(1)} MB`];
+    if (s.work?.unpushed) place.push(`⚠ ${s.work.unpushed} commits not pushed`);
+    if (s.work?.uncommitted) place.push(`⚠ ${s.work.uncommitted} uncommitted files`);
+    const rows = [row, jobsEl("div", "share-indent jobs-muted", place.filter(Boolean).join(" · "))];
+    if (s.compacted) {
+      const history = shareCheckbox("Include history before compaction", {shareHistory: s.id}, false);
+      history.classList.add("share-indent");
+      rows.push(history);
+    }
+    return rows;
+  }));
+  shareEl("share-modal").classList.remove("hidden");
+  shareEl("share-review").focus();
+}
+
+async function reviewShare(): Promise<void> {
+  resetShareReview();
+  const run = shareRun;
+  const button = shareEl<HTMLButtonElement>("share-review");
+  button.disabled = true;
+  button.textContent = "Reviewing…";
+  const chosen = Array.from(document.querySelectorAll<HTMLInputElement>("[data-share-session]:checked")).map(box => ({
+    id: box.dataset.shareSession!,
+    includeHistory: !!document.querySelector(`[data-share-history="${CSS.escape(box.dataset.shareSession!)}"]:checked`),
+  }));
+  // Read now: a later answer of a canceled review must not show its error either
+  const reply = await window.agentyard.invoke("share-review", shareSlug, chosen, shareEl<HTMLInputElement>("share-notes").checked) as ShareReply<{findings: {value: string; reason: string; count: number}[]}>;
+  if (run !== shareRun) return;
+  button.disabled = false;
+  button.textContent = "Review again";
+  if (!reply.ok) {
+    showToast(reply.error, "error");
+    return;
+  }
+  shareFindings = reply.findings.map(f => ({...f, action: "mask"}));
+  renderShareFindings();
+  shareEl("share-result").classList.remove("hidden");
+  shareEl<HTMLButtonElement>("share-save").disabled = false;
+}
+
+function renderShareFindings() {
+  shareEl("share-summary").textContent = shareFindings.length ? `${shareFindings.length} found` : "Claude found nothing private";
+  shareEl("share-findings").replaceChildren(...shareFindings.map(finding => {
+    const row = jobsEl("div", "share-row");
+    const text = jobsEl("span", "", finding.value);
+    text.append(jobsEl("div", "jobs-muted", finding.count
+      ? `${finding.reason} · ${finding.count}×`
+      : `${finding.reason} · ⚠ not found word for word, cannot be hidden: check it yourself`));
+    row.append(text);
+    if (finding.count) {
+      const select = jobsEl("select", "learn-select");
+      select.setAttribute("aria-label", `What to do with ${finding.value}`);
+      for (const [value, label] of [["mask", "Mask"], ["remove", "Remove message"], ["keep", "Keep"]]) select.add(new Option(label, value));
+      select.value = finding.action;
+      select.addEventListener("change", () => { finding.action = select.value as typeof finding.action; });
+      row.append(select);
+    }
+    return row;
+  }));
+}
+
+async function hideShareWord(): Promise<void> {
+  const input = shareEl<HTMLInputElement>("share-word");
+  const value = input.value.trim();
+  if (!value || shareFindings.some(f => f.value === value)) return;
+  const run = shareRun;
+  const reply = await shareCall<{count: number}>("share-count", value);
+  if (!reply || run !== shareRun) return;
+  if (!reply.count) {
+    showToast(`"${value}" does not occur in what is shared`, "info");
+    return;
+  }
+  shareFindings.push({value, reason: "added by you", count: reply.count, action: "mask"});
+  input.value = "";
+  renderShareFindings();
+}
+
+async function saveShare(): Promise<void> {
+  const reply = await shareCall<{path: string | null}>("share-save", shareFindings.map(({value, action}) => ({value, action})));
+  if (!reply?.path) return;
+  closeShare();
+  showToast(`Saved ${reply.path}`, "info");
+}
+
+async function openImport(): Promise<void> {
+  const reply = await shareCall<{share: {title: string; folders: {name: string; branch: string}[]; sessions: string[]} | null}>("share-import-open");
+  if (!reply?.share) return;
+  const {title, folders, sessions: names} = reply.share;
+  const known = projects.flatMap(p => p.dirs);
+  importDirs = folders.map(f => known.find(dir => dir.split("/").pop() === f.name) ?? "");
+  shareEl("import-title").textContent = `Import "${title}"`;
+  shareEl("import-sessions").textContent = names.length ? `Sessions: ${names.join(", ")}` : "No sessions";
+  shareEl("import-folders").replaceChildren(...folders.map((folder, i) => {
+    const row = jobsEl("div", "share-row");
+    const text = jobsEl("span", "", `${folder.name}${folder.branch ? ` (branch ${folder.branch})` : ""}`);
+    const chosen = jobsEl("div", "jobs-muted", importDirs[i] || "Choose your folder for this project");
+    text.append(chosen);
+    const button = jobsEl("button", "btn-secondary", "Choose folder");
+    button.addEventListener("click", async () => {
+      const dir = await window.agentyard.invoke("select-directory") as string | null;
+      if (!dir) return;
+      importDirs[i] = dir;
+      chosen.textContent = dir;
+    });
+    row.append(text, button);
+    return row;
+  }));
+  shareEl("import-modal").classList.remove("hidden");
+  shareEl("import-save").focus();
+}
+
+async function saveImport(): Promise<void> {
+  const reply = await shareCall<{slug: string}>("share-import-save", importDirs);
+  if (!reply) return;
+  closeShare();
+  showToast("Imported. Open its sessions from the job to continue.", "info");
+  // Before the refresh, like a new job: the list may be refreshed by jobs-changed at the same time
+  jobsSelectedSlug = reply.slug;
+  await refreshJobs();
+}
+
+document.getElementById("jobs-share")?.addEventListener("click", () => {
+  if (jobsSelectedSlug) void openShare(jobsSelectedSlug);
+});
+document.getElementById("jobs-import")?.addEventListener("click", () => { void openImport(); });
+document.getElementById("share-notes")?.addEventListener("change", resetShareReview);
+document.getElementById("share-review")?.addEventListener("click", () => { void reviewShare(); });
+document.getElementById("share-save")?.addEventListener("click", () => { void saveShare(); });
+document.getElementById("share-close")?.addEventListener("click", closeShare);
+document.getElementById("share-word-add")?.addEventListener("click", () => { void hideShareWord(); });
+document.getElementById("share-word")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") void hideShareWord();
+});
+document.getElementById("import-save")?.addEventListener("click", () => { void saveImport(); });
+document.getElementById("import-close")?.addEventListener("click", closeShare);
 // End of Jobs modal
 
 // Jobs sidebar section
