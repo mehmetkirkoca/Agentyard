@@ -57,7 +57,7 @@ function mapStrings(value: any, fn: (s: string) => string): any {
 }
 
 /** The entry with its readable text passed through fn; ids, roles and block types stay. */
-function mapEntry(entry: SharedEntry, fn: (s: string) => string): SharedEntry {
+export function mapEntry(entry: SharedEntry, fn: (s: string) => string): SharedEntry {
   const mapBlocks = (content: any): any => Array.isArray(content)
     ? content.map(b => ({
       ...b,
@@ -75,11 +75,9 @@ function mapEntry(entry: SharedEntry, fn: (s: string) => string): SharedEntry {
 
 function stringsOf(content: ShareContent): string[] {
   const strings = Object.values(content.texts);
-  const add = (s: string) => {
-    strings.push(s);
-    return s;
-  };
-  for (const entries of Object.values(content.sessions)) for (const e of entries) mapEntry(e, add);
+  for (const entries of Object.values(content.sessions)) {
+    for (const e of entries) mapEntry(e, s => (strings.push(s), s));
+  }
   return strings;
 }
 

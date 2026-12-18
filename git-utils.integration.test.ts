@@ -2,7 +2,7 @@ import {execFileSync} from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import {addWorktree, applyPatch, diffAgainstBranch} from "./git-utils";
+import {addWorktree, applyPatch, diffAgainstBranch, getUnsharedWork} from "./git-utils";
 
 // Real git and real simple-git: these guard what a hostile branch name can do
 describe("git operations on hostile branch names", () => {
@@ -84,4 +84,25 @@ describe("git operations on hostile branch names", () => {
     await expect(addWorktree(repo, "feature", worktree, "--lock")).rejects.toThrow(/invalid branch name/i);
     expect(fs.existsSync(worktree)).toBe(false);
   });
+});
+
+it("counts commits on no remote branch and changed files", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentyard-git-"));
+  const repo = path.join(root, "repo");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], {cwd: repo, stdio: "pipe"});
+  try {
+    fs.mkdirSync(repo);
+    expect(await getUnsharedWork(repo)).toBeUndefined();
+    execFileSync("git", ["init", "-q", "--bare", path.join(root, "remote")]);
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "one");
+    git("remote", "add", "origin", path.join(root, "remote"));
+    git("push", "-q", "origin", "HEAD");
+    expect(await getUnsharedWork(repo)).toEqual({unpushed: 0, uncommitted: 0});
+    git("commit", "-q", "--allow-empty", "-m", "two");
+    fs.writeFileSync(path.join(repo, "new.txt"), "x");
+    expect(await getUnsharedWork(repo)).toEqual({unpushed: 1, uncommitted: 1});
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+  }
 });

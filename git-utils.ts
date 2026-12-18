@@ -53,6 +53,21 @@ export async function getCurrentBranch(dirPath: string): Promise<string> {
   }
 }
 
+/**
+ * What a teammate would not get by fetching: commits on no remote branch (as of the last fetch) and
+ * changed files. undefined when the directory is not a repository with a commit.
+ */
+export async function getUnsharedWork(dirPath: string): Promise<{unpushed: number; uncommitted: number} | undefined> {
+  try {
+    const git = simpleGit(dirPath);
+    const unpushed = Number(await git.raw(["rev-list", "--count", "HEAD", "--not", "--remotes"]));
+    const uncommitted = (await git.raw(["status", "--porcelain"])).split("\n").filter(Boolean).length;
+    return {unpushed, uncommitted};
+  } catch {
+    return undefined;
+  }
+}
+
 // A ref can be named "--output=x" although `git branch` refuses to create one
 function assertNotOption(branch: string): void {
   if (branch.startsWith("-")) throw new Error(`Invalid branch name: ${branch}`);
