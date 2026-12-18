@@ -3395,6 +3395,9 @@ type ShareReply<T> = ({ok: true} & T) | {ok: false; error: string};
 
 let shareSlug: string | null = null;
 let shareFindings: {value: string; reason: string; count: number; action: "mask" | "remove" | "keep"}[] = [];
+// What the user decided, kept while the window is open so another review does not lose it
+let shareWords: string[] = [];
+const shareActions = new Map<string, "mask" | "remove" | "keep">();
 // Counts up when the window closes or the selection changes, so a late answer is dropped
 let shareRun = 0;
 let importDirs: string[] = [];
@@ -3446,6 +3449,9 @@ async function openShare(slug: string): Promise<void> {
   const info = await shareCall<{title: string; sessions: ShareSession[]}>("share-info", slug);
   if (!info) return;
   resetShareReview();
+  shareWords = [];
+  shareActions.clear();
+  shareEl<HTMLInputElement>("share-word").value = "";
   shareSlug = slug;
   shareEl("share-title").textContent = `Share "${info.title}"`;
   shareEl<HTMLInputElement>("share-notes").checked = true;
@@ -3483,13 +3489,21 @@ async function reviewShare(): Promise<void> {
   // Read now: a later answer of a canceled review must not show its error either
   const reply = await window.agentyard.invoke("share-review", shareSlug, chosen, shareEl<HTMLInputElement>("share-notes").checked) as ShareReply<{findings: {value: string; reason: string; count: number}[]}>;
   if (run !== shareRun) return;
+  const words: {value: string; reason: string; count: number}[] = [];
+  if (reply.ok) {
+    for (const value of shareWords.filter(word => !reply.findings.some(f => f.value === word))) {
+      const counted = await shareCall<{count: number}>("share-count", value);
+      if (run !== shareRun) return;
+      if (counted?.count) words.push({value, reason: "added by you", count: counted.count});
+    }
+  }
   button.disabled = false;
   button.textContent = "Review again";
   if (!reply.ok) {
     showToast(reply.error, "error");
     return;
   }
-  shareFindings = reply.findings.map(f => ({...f, action: "mask"}));
+  shareFindings = [...reply.findings, ...words].map(f => ({...f, action: shareActions.get(f.value) ?? "mask"}));
   renderShareFindings();
   shareEl("share-result").classList.remove("hidden");
   shareEl<HTMLButtonElement>("share-save").disabled = false;
@@ -3509,7 +3523,10 @@ function renderShareFindings() {
       select.setAttribute("aria-label", `What to do with ${finding.value}`);
       for (const [value, label] of [["mask", "Mask"], ["remove", "Remove message"], ["keep", "Keep"]]) select.add(new Option(label, value));
       select.value = finding.action;
-      select.addEventListener("change", () => { finding.action = select.value as typeof finding.action; });
+      select.addEventListener("change", () => {
+        finding.action = select.value as typeof finding.action;
+        shareActions.set(finding.value, finding.action);
+      });
       row.append(select);
     }
     return row;
@@ -3519,7 +3536,11 @@ function renderShareFindings() {
 async function hideShareWord(): Promise<void> {
   const input = shareEl<HTMLInputElement>("share-word");
   const value = input.value.trim();
-  if (!value || shareFindings.some(f => f.value === value)) return;
+  if (!value) return;
+  if (shareFindings.some(f => f.value === value && f.count)) {
+    input.value = "";
+    return;
+  }
   const run = shareRun;
   const reply = await shareCall<{count: number}>("share-count", value);
   if (!reply || run !== shareRun) return;
@@ -3527,12 +3548,17 @@ async function hideShareWord(): Promise<void> {
     showToast(`"${value}" does not occur in what is shared`, "info");
     return;
   }
+  shareWords.push(value);
   shareFindings.push({value, reason: "added by you", count: reply.count, action: "mask"});
   input.value = "";
   renderShareFindings();
 }
 
 async function saveShare(): Promise<void> {
+  // A word typed but not added yet counts too; one that could not be added stays in the box
+  const run = shareRun;
+  await hideShareWord();
+  if (run !== shareRun || shareEl<HTMLInputElement>("share-word").value.trim()) return;
   const reply = await shareCall<{path: string | null}>("share-save", shareFindings.map(({value, action}) => ({value, action})));
   if (!reply?.path) return;
   closeShare();

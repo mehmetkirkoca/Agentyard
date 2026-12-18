@@ -48,12 +48,19 @@ const SCHEMA = {
   required: ["findings"],
 };
 
-/** The value with every string in it, object keys included, passed through fn. */
+/** The value with every string and number in it, object keys included, passed through fn. */
 function mapStrings(value: any, fn: (s: string) => string): any {
   if (typeof value === "string") return fn(value);
+  if (typeof value === "number") return fn(String(value)) === String(value) ? value : fn(String(value));
   if (Array.isArray(value)) return value.map(v => mapStrings(v, fn));
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [fn(k), mapStrings(v, fn)]));
+}
+
+/** A tool name after fn, in the characters the API allows in one. */
+function mapName(name: string, fn: (s: string) => string): string {
+  const mapped = fn(name);
+  return mapped === name ? name : mapped.replace(/[^\w-]/g, "_");
 }
 
 /** The entry with its readable text passed through fn; ids, roles and block types stay. */
@@ -62,6 +69,7 @@ export function mapEntry(entry: SharedEntry, fn: (s: string) => string): SharedE
     ? content.map(b => ({
       ...b,
       ...("text" in b && {text: fn(b.text)}),
+      ...("name" in b && {name: mapName(b.name, fn)}),
       ...("input" in b && {input: mapStrings(b.input, fn)}),
       ...("content" in b && {content: mapBlocks(b.content)}),
     }))
@@ -101,8 +109,9 @@ export function askClaude(part: string, signal?: AbortSignal): Promise<string> {
   const env = {...process.env};
   for (const key of INHERITED_CLAUDE_ENV_KEYS) delete env[key];
   return new Promise((resolve, reject) => {
-    // A login shell, as in the terminals: an app started from the desktop may not have claude on its PATH
-    const child = spawn("bash", ["-lc", 'exec claude "$@"', "claude", ...args], {cwd: os.tmpdir(), env, signal, stdio: ["pipe", "pipe", "ignore"]});
+    // An interactive login shell, as in the terminals: claude may be on the PATH only through .bashrc.
+    // Detached, so that shell cannot take over the terminal Agentyard was started from
+    const child = spawn("bash", ["-lic", 'exec claude "$@"', "claude", ...args], {cwd: os.tmpdir(), env, signal, detached: true, stdio: ["pipe", "pipe", "ignore"]});
     let out = "";
     child.stdout.setEncoding("utf8").on("data", chunk => { out += chunk; });
     child.stdin.on("error", () => { /* claude ended early; its exit code tells */ });
@@ -119,7 +128,8 @@ export async function review(content: ShareContent, ask: (part: string) => Promi
     let found: unknown;
     try {
       const answer = await ask(part);
-      found = JSON.parse(answer).structured_output?.findings;
+      // The last line: a shell profile may print something first
+      found = JSON.parse(answer.trim().split("\n").pop() ?? "").structured_output?.findings;
     } catch (error) {
       // A parse error would quote the answer, and with it the values
       throw error instanceof SyntaxError ? new Error("Claude's review could not be read") : error;
@@ -139,9 +149,27 @@ export function countOf(content: ShareContent, value: string): number {
  * the value; outside the conversations it masks. Throws when one of the values is still there.
  */
 export function hide(content: ShareContent, actions: {value: string; action: Action}[]): ShareContent {
-  // Longest first: a short value inside a longer one must not leave the rest of it behind
   const hidden = actions.filter(a => a.action !== "keep" && a.value).sort((a, b) => b.value.length - a.value.length);
-  const mask = (s: string) => hidden.reduce((text, {value}, i) => text.split(value).join(`[MASKED_${i + 1}]`), s);
+  // Places that overlap are masked as one, under the longest value, so no rest of a value stays behind
+  const mask = (s: string) => {
+    const places: {from: number; to: number; n: number}[] = [];
+    hidden.forEach(({value}, i) => {
+      for (let at = s.indexOf(value); at >= 0; at = s.indexOf(value, at + 1)) places.push({from: at, to: at + value.length, n: i + 1});
+    });
+    let out = "", end = 0;
+    places.sort((a, b) => a.from - b.from);
+    for (let i = 0; i < places.length;) {
+      const {from} = places[i];
+      let {to, n} = places[i];
+      for (i++; i < places.length && places[i].from < to; i++) {
+        to = Math.max(to, places[i].to);
+        n = Math.min(n, places[i].n);
+      }
+      out += `${s.slice(end, from)}[MASKED_${n}]`;
+      end = to;
+    }
+    return out + s.slice(end);
+  };
   const removed = hidden.filter(a => a.action === "remove").map(a => a.value);
 
   const hideEntry = (entry: SharedEntry): SharedEntry => {
@@ -150,10 +178,13 @@ export function hide(content: ShareContent, actions: {value: string; action: Act
       found ||= removed.some(value => s.includes(value));
       return s;
     });
-    if (!found) return mapEntry(entry, mask);
+    const masked = mapEntry(entry, mask);
+    if (!found) return masked;
     const blank = mapEntry(entry, () => REMOVED);
     const blocks = blank.message?.content;
-    if (Array.isArray(blocks)) for (const b of blocks) if (b.type === "tool_use") b.input = {};
+    if (Array.isArray(blocks)) blocks.forEach((b, i) => {
+      if (b.type === "tool_use") Object.assign(b, {name: (masked.message?.content as any)[i].name, input: {}});
+    });
     return blank;
   };
   const out: ShareContent = {

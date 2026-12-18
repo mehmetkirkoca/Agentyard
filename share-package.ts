@@ -121,7 +121,7 @@ export function unpackShare(data: Buffer): SharePackage {
       name: line(s.name) || "Shared session",
       folder: s.folder,
       entries: cleanTranscript(list(s.entries).filter(e => e && typeof e === "object"), true),
-    })),
+    })).filter(s => s.entries.length > 0),
   };
 }
 

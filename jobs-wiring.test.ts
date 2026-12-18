@@ -896,4 +896,12 @@ describe("Job share and import wiring", () => {
     expect(mainHandler("share-save")).toMatch(/hide\(draft\.content, actions\)[\s\S]*writePrivateFile/);
     expect(block).not.toContain("console.");
   });
+
+  it("keeps the user's words and choices over another review, and does not save past an unadded word", () => {
+    const part = (name: string) => source.slice(source.indexOf(`async function ${name}(`), source.indexOf("\n}\n", source.indexOf(`async function ${name}(`)));
+    expect(part("reviewShare")).toContain("shareActions.get(f.value)");
+    expect(part("reviewShare")).toContain("shareWords.filter(");
+    expect(part("saveShare")).toMatch(/await hideShareWord\(\);[\s\S]*return;[\s\S]*"share-save"/);
+    expect(mainHandler("share-save")).toContain('"shared-job.agentyard-job"');
+  });
 });

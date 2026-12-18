@@ -40,6 +40,10 @@ describe("review", () => {
     expect(found).toEqual([{value: SECRET, reason: "password", count: 1}]);
   });
 
+  it("reads past what a shell profile prints", async () => {
+    expect(await review(content(), async () => `Welcome\n${answer({value: SECRET, reason: "password"})}\n`)).toHaveLength(1);
+  });
+
   it("fails when an answer cannot be read, without quoting it", async () => {
     await expect(review(content(), async () => `oops ${SECRET}`)).rejects.toThrow(/^Claude's review could not be read$/);
     await expect(review(content(), async () => "{}")).rejects.toThrow("could not be read");
@@ -71,6 +75,22 @@ describe("hide", () => {
       {value: "abc", action: "mask"}, {value: "abc-def", action: "mask"}, {value: "ghi", action: "keep"},
     ]);
     expect(out.texts.t).toBe("[MASKED_1] [MASKED_2] ghi");
+  });
+
+  it("masks overlapping values as one", () => {
+    const out = hide({texts: {t: "to postgres://u:pw@db.fake.internal now"}, sessions: {}}, [
+      {value: "postgres://u:pw@db", action: "mask"}, {value: "pw@db.fake.internal", action: "mask"},
+    ]);
+    expect(out.texts.t).toBe("to [MASKED_1] now");
+  });
+
+  it.each(["mask", "remove"] as const)("covers numbers and tool names (%s)", action => {
+    const input: ShareContent = {texts: {}, sessions: {s: [{type: "assistant", uuid: "a", parentUuid: null, message: {role: "assistant", content: [
+      {type: "tool_use", id: "t", name: "mcp__acmefake__query", input: {pin: 987654, limit: 10}},
+    ]}}]}};
+    expect(reviewParts(input)[0]).toMatch(/acmefake[\s\S]*987654/);
+    const [block] = hide(input, [{value: "acmefake", action}, {value: "987654", action}]).sessions.s[0].message!.content as any[];
+    expect(block).toEqual({type: "tool_use", id: "t", name: "mcp___MASKED_1___query", input: action === "mask" ? {pin: "[MASKED_2]", limit: 10} : {}});
   });
 
   it("refuses when a value would still be there", () => {

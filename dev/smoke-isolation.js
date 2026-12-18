@@ -1166,8 +1166,15 @@ async function checkJobs(cdp, results, home, created) {
     const shot = await cdp.send("Page.captureScreenshot", {format: "png"});
     fs.writeFileSync(process.env.SMOKE_SHARE_SCREENSHOT, Buffer.from(shot.data, "base64"));
   }
+  await click(byId("share-word"));
+  await cdp.send("Input.insertText", {text: "düzeltmesi"});
+  await click(byId("share-word-add"));
+  await settle(async () => (await text(byId("share-findings"))).includes("düzeltmesi"), "the added word");
   await click(byId("share-notes"));
   results.check("another selection needs another review", await cdp.evaluate(`${byId("share-save")}.disabled`));
+  await click(byId("share-review"));
+  await settle(() => cdp.evaluate(`!${byId("share-save")}.disabled`), "the second review", 20000);
+  results.check("a word added by the user is still hidden after another review", (await text(byId("share-findings"))).includes("düzeltmesi"), await text(byId("share-findings")));
   await press("Escape", "Escape", 27);
   results.check("Escape closes Share and leaves Jobs open", await cdp.evaluate(`${byId("share-modal")}.classList.contains("hidden")`) && await isOpen());
   await click(byId("jobs-close"));

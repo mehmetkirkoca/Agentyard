@@ -44,11 +44,6 @@ export function parseJsonl(text: string): any[] {
   });
 }
 
-/** Whether older messages exist that Claude no longer has in context. */
-export function isCompacted(entries: any[]): boolean {
-  return entries.some(isBoundary);
-}
-
 function copyContent(content: unknown): string | SharedBlock[] {
   if (!Array.isArray(content)) return typeof content === "string" ? content : "";
   return content.flatMap((block): any[] => {

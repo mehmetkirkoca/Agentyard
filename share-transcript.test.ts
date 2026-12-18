@@ -1,4 +1,4 @@
-import {cleanTranscript, isCompacted, parseJsonl} from "./share-transcript";
+import {cleanTranscript, parseJsonl} from "./share-transcript";
 
 const user = (uuid: string, parentUuid: string | null, content: unknown, more = {}) =>
   ({type: "user", uuid, parentUuid, message: {role: "user", content}, ...more});
@@ -79,8 +79,6 @@ describe("cleanTranscript", () => {
       const out = cleanTranscript(entries, true);
       expect(out.map(e => e.uuid)).toEqual(["old", "recent", "b", "sum", "u2"]);
       expect(cleanTranscript(JSON.parse(JSON.stringify(out)), true)).toEqual(out);
-      expect(isCompacted(entries)).toBe(true);
-      expect(isCompacted(entries.slice(0, 2))).toBe(false);
     });
   });
 });

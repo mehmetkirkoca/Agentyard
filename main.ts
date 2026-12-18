@@ -2356,7 +2356,7 @@ trustedIpc.handle("jobs-open-file", async (_event, slug: unknown): Promise<{ok: 
 
 // Sharing a job (share-*.ts). What Claude reviewed is kept here until it is saved, so the file holds
 // exactly that. Errors go to the renderer only; they and the findings are never logged.
-let shareDraft: {content: ShareContent; sources: ShareSource[]; jobFile: string; slug: string} | null = null;
+let shareDraft: {content: ShareContent; sources: ShareSource[]; jobFile: string} | null = null;
 let shareAbort: AbortController | null = null;
 let shareImport: SharePackage | null = null;
 
@@ -2424,7 +2424,7 @@ trustedIpc.handle("share-review", (_event, slug: unknown, chosen: {id: string; i
   const content = readShare(job.file, sources, includeNotes === true, os.homedir());
   const findings = await review(content, part => askClaude(part, abort.signal));
   if (abort.signal.aborted) throw new Error("The review was canceled");
-  shareDraft = {content, sources, jobFile: job.file, slug: job.slug};
+  shareDraft = {content, sources, jobFile: job.file};
   return {findings};
 }));
 
@@ -2435,7 +2435,8 @@ trustedIpc.handle("share-save", (_event, actions: {value: string; action: Action
   const draft = shareDraft;
   if (!draft) throw new Error("Review the job first");
   const data = packShare(hide(draft.content, actions), draft.jobFile, draft.sources);
-  const result = await dialog.showSaveDialog(mainWindow, {defaultPath: path.join(os.homedir(), `${draft.slug}.agentyard-job`)});
+  // Not named after the job: its title may hold what was just hidden
+  const result = await dialog.showSaveDialog(mainWindow, {defaultPath: path.join(os.homedir(), "shared-job.agentyard-job")});
   if (result.canceled || !result.filePath) return {path: null};
   writePrivateFile(result.filePath, data);
   dropShareDraft();
