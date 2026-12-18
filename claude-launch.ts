@@ -78,9 +78,34 @@ export function buildStatusLineCommand(scriptPath: string, nextFile?: string): s
   return `sh ${quotePath(scriptPath)}${nextFile ? ` ${quotePath(nextFile)}` : ""}`;
 }
 
+// Reads one job file; prints a notice when the frontmatter's sessions: line lists this session's id
+const JOB_CONTEXT_AWK = String.raw`
+{ sub(/\r$/, "") }
+NR == 1 { sub(/^\357\273\277/, ""); if ($0 != "---") exit; fm = 1; next }
+fm && $0 == "---" { fm = 0; if (!linked) exit; next }
+fm && /^title[ \t]*:/ { title = $0; sub(/^title[ \t]*:[ \t]*/, "", title); sub(/[ \t]+$/, "", title)
+  if (title ~ /^".*"$/ || title ~ /^\047.*\047$/) title = substr(title, 2, length(title) - 2) }
+fm && /^sessions[ \t]*:/ { n = split($0, ids, /[^A-Za-z0-9_-]+/)
+  for (i = 2; i <= n; i++) if (ids[i] == ENVIRON["AGENTYARD_SESSION_ID"]) linked = 1 }
+!fm && title == "" && /^#[ \t]+/ { title = $0; sub(/^#[ \t]+/, "", title) }
+END { if (!linked || fm) exit
+  if (title == "") { title = FILENAME; sub(/.*\//, "", title); sub(/\.md$/, "", title) }
+  printf "This session is linked to the Agentyard job \"%s\". Its checklist is in %s. Keep it up to date as you work, following the agentyard-jobs skill (%s): tick each item when it is finished, add new steps above the first \"## \" heading, never reword the existing items or touch the frontmatter.\n", title, FILENAME, ENVIRON["AGENTYARD_JOBS_SKILL"] }
+`.trim();
+
+/**
+ * SessionStart hook command: Claude Code adds what it prints to Claude's context, so the agent knows
+ * the job its session is linked to after a start, resume, fork, /clear or compaction. The job files
+ * are read each time, so a link made later counts from the next start. Prints nothing without a job.
+ */
+export function buildJobContextCommand(jobsDir: string, skillFile: string): string {
+  return `[ -n "$AGENTYARD_SESSION_ID" ] && for f in ${quotePath(jobsDir)}/*.md; do [ -f "$f" ] && ` +
+    `AGENTYARD_JOBS_SKILL=${quotePath(skillFile)} awk '${JOB_CONTEXT_AWK}' "$f"; done; exit 0`;
+}
+
 export function buildHookSettings(
   statusFile: string,
-  opts: {disableFullscreen?: boolean; statusLine?: {command: string; padding?: number}} = {},
+  opts: {disableFullscreen?: boolean; statusLine?: {command: string; padding?: number}; jobContextCommand?: string} = {},
 ): object {
   const command = buildHookCommand(statusFile);
   const hooks = [{type: "command", command}];
@@ -94,6 +119,7 @@ export function buildHookSettings(
       PostToolUse: [{matcher: "*", hooks}],
       Notification: [{hooks}],
       Stop: [{hooks}],
+      ...(opts.jobContextCommand ? {SessionStart: [{hooks: [{type: "command", command: opts.jobContextCommand, timeout: 10}]}]} : {}),
     },
   };
 }

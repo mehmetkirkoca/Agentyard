@@ -1137,6 +1137,16 @@ async function checkJobs(cdp, results, home, created) {
   await sleep(800); // anything sent after the paste (an Enter) would arrive by now
   const received = log().slice(logBefore);
   results.check("+ Link writes the session id into sessions: and the button becomes ✓ Linked", !!linked, {sessions: sessionsLine(slug), button: await text(linkButton(title))});
+  // The hook file of the app's real launch, run as Claude Code would at its next start
+  const hookFile = path.join(home, ".agentyard", "hooks", `${created.sessionUuid}.json`);
+  let startHook = "";
+  try {
+    const command = JSON.parse(fs.readFileSync(hookFile, "utf8")).hooks.SessionStart[0].hooks[0].command;
+    startHook = childProcess.execFileSync("sh", ["-c", command], {input: "{}", encoding: "utf8", env: {...process.env, AGENTYARD_SESSION_ID: created.id}});
+  } catch (error) {
+    startHook = `failed: ${error.message}`;
+  }
+  results.check("the session's SessionStart hook names the linked job", startHook.startsWith("This session is linked to the Agentyard job") && startHook.includes(`/jobs/${slug}.md`), startHook.slice(0, 300));
   results.check("the link notice reaches the session as one bracketed paste, exactly, with no Enter", !!pasted && received === expectedPaste, JSON.stringify(received.slice(0, 400)));
   const linkToasts = (await toasts()).slice(toastsBefore);
   results.check("without the central skill the link still succeeds, with a warning toast and no skill symlink",

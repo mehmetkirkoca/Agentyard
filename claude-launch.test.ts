@@ -2,7 +2,7 @@ import {execFileSync} from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import {buildClaudeCommand, buildHookCommand, buildHookSettings, buildPtyEnv, buildStatusLineCommand, buildStatusLineScript, claudeScrollEnv, INHERITED_CLAUDE_ENV_KEYS} from "./claude-launch";
+import {buildClaudeCommand, buildHookCommand, buildHookSettings, buildJobContextCommand, buildPtyEnv, buildStatusLineCommand, buildStatusLineScript, claudeScrollEnv, INHERITED_CLAUDE_ENV_KEYS} from "./claude-launch";
 import {parseHookEvents} from "./session-status";
 
 describe("buildPtyEnv", () => {
@@ -116,6 +116,75 @@ describe("buildHookSettings: fullscreen", () => {
 
   it("overrides it with the normal renderer when fullscreen is turned off", () => {
     expect(buildHookSettings("/st/u.jsonl", {disableFullscreen: true})).toMatchObject({tui: "default"});
+  });
+});
+
+describe("job context hook", () => {
+  let dir: string;
+  let jobs: string;
+  const skill = "/s k/agentyard-jobs/SKILL.md";
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "job hook '"));
+    jobs = path.join(dir, "jobs $(touch canary)");
+    fs.mkdirSync(jobs);
+  });
+  afterEach(() => {
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+
+  const write = (slug: string, content: string) => fs.writeFileSync(path.join(jobs, `${slug}.md`), content);
+  const run = (id: string | undefined) => {
+    const env: NodeJS.ProcessEnv = {...process.env, AGENTYARD_SESSION_ID: id};
+    if (id === undefined) delete env.AGENTYARD_SESSION_ID;
+    return execFileSync("sh", ["-c", buildJobContextCommand(jobs, skill)], {input: "{}", env, cwd: dir, encoding: "utf8"});
+  };
+
+  it("names the linked job, its file and the rules", () => {
+    write("odeme", "---\ntitle: \"Ödeme: kredi kartı\"\ncreated: 2026-12-18\nsessions: [session-1, session-2]\n---\n# Ödeme\n\n- [ ] a\n");
+    const out = run("session-2");
+    expect(out.trim().split("\n")).toHaveLength(1);
+    expect(out).toContain('linked to the Agentyard job "Ödeme: kredi kartı"');
+    expect(out).toContain(path.join(jobs, "odeme.md"));
+    expect(out).toContain(skill);
+  });
+
+  it("matches the whole id on the sessions line of the frontmatter only", () => {
+    write("longer", "---\ntitle: Longer\nsessions: [session-12]\n---\n");
+    write("note", "---\ntitle: Note\nsessions: []\n---\n## Notes\nsessions: [session-1]\n");
+    write("plain", "sessions: [session-1]\n");
+    expect(run("session-1")).toBe("");
+  });
+
+  it("prints nothing without a session id, jobs or a jobs folder", () => {
+    write("empty", "---\ntitle: Empty\nsessions: []\n---\n");
+    expect(run(undefined)).toBe("");
+    expect(run("")).toBe("");
+    fs.rmSync(path.join(jobs, "empty.md"));
+    expect(run("session-1")).toBe("");
+    fs.rmSync(jobs, {recursive: true});
+    expect(run("session-1")).toBe("");
+    expect(fs.existsSync(path.join(dir, "canary"))).toBe(false);
+  });
+
+  it("lists every linked job, reads CRLF and a BOM, and falls back to the heading or the file name", () => {
+    write("a", "\ufeff---\r\nsessions: [session-1]\r\n---\r\n# From heading\r\n");
+    write("b-slug", "---\nsessions: [session-1]\n---\n- [ ] x\n");
+    const lines = run("session-1").trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('job "From heading"');
+    expect(lines[1]).toContain('job "b-slug"');
+  });
+
+  it("runs on every session start, apart from the status hooks", () => {
+    const settings = buildHookSettings("/st/u.jsonl", {jobContextCommand: "job-cmd"}) as any;
+    expect(settings.hooks.SessionStart).toEqual([{hooks: [{type: "command", command: "job-cmd", timeout: 10}]}]);
+    expect(settings.hooks.Stop[0].hooks[0].command).toBe(buildHookCommand("/st/u.jsonl"));
+    expect((buildHookSettings("/st/u.jsonl") as any).hooks.SessionStart).toBeUndefined();
+  });
+
+  it("is wired into the session launch in main", () => {
+    const main = fs.readFileSync(path.join(__dirname, "main.ts"), "utf8");
+    expect(main).toMatch(/buildHookSettings\(statusFile, \{[^}]*jobContextCommand: buildJobContextCommand\(jobsDir\(\), path\.join\(appHome\(\), "skills", JOBS_SKILL, "SKILL\.md"\)\)/);
   });
 });
 

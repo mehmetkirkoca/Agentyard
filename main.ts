@@ -11,7 +11,7 @@ import {promisify} from "util";
 import {v4 as uuidv4} from "uuid";
 import {attachmentFileName, attachmentsDir, buildTextPaste} from "./attach-utils";
 import {findPastedImage, PastedImage} from "./transcript-images";
-import {buildClaudeCommand, buildHookSettings, buildPtyEnv, buildStatusLineCommand, buildStatusLineScript, claudeScrollEnv, findUserStatusLine} from "./claude-launch";
+import {buildClaudeCommand, buildHookSettings, buildJobContextCommand, buildPtyEnv, buildStatusLineCommand, buildStatusLineScript, claudeScrollEnv, findUserStatusLine} from "./claude-launch";
 import {buildGeminiCommand, ensureGeminiStatusExtension, isGeminiVoiceModeEnabled, readGeminiPromptsAndModel} from "./gemini-launch";
 import {adoptAgyConversation, AGY_STATUS_ENV, AgyPluginResult, agyPromptsOf, agySessionName, buildAgyCommand, createAgyWaitingDetector, ensureAgySnapBridge, ensureAgyStatusPlugin, filterAgyEvents, resolveAgyBinary, stripAnsi} from "./antigravity-launch";
 import {AGY_FALLBACK_MODELS, AgyModelFamily, groupAgyModels} from "./antigravity-screen";
@@ -905,7 +905,11 @@ function spawnSessionPty(
               } catch (error) {
                 console.error(`Error setting up the status line of session ${sessionUuid}:`, error);
               }
-              fs.writeFileSync(hookPath, JSON.stringify(buildHookSettings(statusFile, {disableFullscreen, statusLine}), null, 2));
+              fs.writeFileSync(hookPath, JSON.stringify(buildHookSettings(statusFile, {
+                disableFullscreen,
+                statusLine,
+                jobContextCommand: buildJobContextCommand(jobsDir(), path.join(appHome(), "skills", JOBS_SKILL, "SKILL.md")),
+              }), null, 2));
               settingsPath = hookPath;
             } catch (error) {
               console.error(`Error writing hook settings file ${hookPath}:`, error);
