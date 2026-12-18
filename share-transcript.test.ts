@@ -216,6 +216,66 @@ describe("cleanTranscript", () => {
     expect(outline(out)).toEqual(["use:t1+use:t2", "result:t1+result:t2", "a2"]);
   });
 
+  it("keeps a parallel tool call that is off the chain, with its result", () => {
+    const out = clean([
+      user("u1", null),
+      assistant("a0", "u1", [text("a0")], "m1"),
+      assistant("a1", "u1", [use("t1")], "m1"),
+      assistant("a2", "a1", [use("t2")], "m1"),
+      user("r2", "a2", [result("t2")]),
+      user("r1", "a1", [result("t1")]),
+      assistant("a3", "r1"),
+      {...assistant("side", "a1", [text("side")], "m1"), isSidechain: true},
+      assistant("a4", "a3"),
+    ]);
+    expect(outline(out)).toEqual(["u1", "a0", "use:t1", "use:t2", "result:t2", "result:t1", "a3", "a4"]);
+    expectLinear(out);
+  });
+
+  it("puts a recovered call before the first result when the message goes on after it", () => {
+    const out = clean([
+      assistant("a1", null, [use("t1")], "m1"),
+      user("r1", "a1", [result("t1")]),
+      assistant("a2", "a1", [use("t2")], "m1"),
+      user("r2", "a2", [result("t2")]),
+      assistant("a3", "r1", [text("a3")], "m1"),
+    ]);
+    expect(outline(out)).toEqual(["use:t1", "use:t2", "result:t1", "a3", "result:t2"]);
+  });
+
+  it("drops a recovered call without a result", () => {
+    const out = clean([
+      assistant("a1", null, [use("t1")], "m1"),
+      assistant("a2", "a1", [use("t2")], "m1"),
+      user("r1", "a1", [result("t1")]),
+    ]);
+    expect(outline(out)).toEqual(["use:t1", "result:t1"]);
+  });
+
+  it("keeps one of several entries that hold the same block", () => {
+    const out = clean([
+      assistant("a1", null, [text("a1")], "m1"),
+      assistant("a1-copy", null, [text("a1")], "m1"),
+      assistant("a2", "a1", [use("t1")], "m1"),
+      assistant("a2-copy", "a1-copy", [{...use("t1"), caller: {type: "direct"}}], "m1"),
+      user("r1", "a2", [result("t1")]),
+    ]);
+    expect(outline(out)).toEqual(["a1", "use:t1", "result:t1"]);
+  });
+
+  it("without history brings in the parallel call of a preserved message and nothing else older", () => {
+    const entries = [
+      user("u1", null),
+      assistant("a1", "u1", [use("t1")], "m1"),
+      assistant("a2", "a1", [use("t2")], "m1"),
+      user("r1", "a1", [result("t1")]),
+      user("r2", "a2", [result("t2")]),
+      assistant("a3", "r2"),
+      boundary("b1", "a3", ["a1", "r1"]), summary("s1", "b1"), user("u2", "s1"),
+    ];
+    expect(outline(clean(entries))).toEqual(["boundary", "s1", "use:t1", "use:t2", "result:t2", "result:t1", "u2"]);
+  });
+
   it("finds the result of a preserved tool_use before the boundary", () => {
     const out = clean([
       assistant("a1", null, [use("t1")]), user("r1", "a1", [result("t1")]),

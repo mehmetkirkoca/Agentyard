@@ -238,6 +238,42 @@ function contextOrder(chain: any[], byUuid: Map<string, any>): any[] {
   ])];
 }
 
+/**
+ * Adds the off-chain entries of messages on the chain: parallel tool calls are written as entries of
+ * one API message, and the chain can run past some of them. They go in file order among the entries
+ * before the message's first result. An entry that repeats the content of another is not added.
+ */
+function withMissingCalls(segment: any[], messageEntries: Map<string, any[]>, position: Map<any, number>): any[] {
+  const at = (e: any) => position.get(e) ?? 0;
+  const contentKey = (e: any) => JSON.stringify(copyEntry(e, false)?.message?.content);
+  const present = new Set(segment);
+  const before = new Map<any, any[]>();
+  const after = new Map<any, any[]>();
+  const done = new Set<string>();
+
+  segment.forEach((first, start) => {
+    const id = first.type === "assistant" && first.message?.id;
+    if (!id || done.has(id)) return;
+    done.add(id);
+    const siblings = (messageEntries.get(id) ?? []).filter(e => !present.has(e));
+    if (!siblings.length) return;
+
+    const ofMessage = (e: any) => e.type === "assistant" && e.message?.id === id;
+    const firstResult = segment.findIndex((e, i) => i > start && blocksOf(e).some(b => b?.type === "tool_result"));
+    const kept = segment.slice(start, firstResult < 0 ? undefined : firstResult).filter(ofMessage);
+    const contents = new Set(segment.filter(ofMessage).map(contentKey));
+    for (const e of siblings) {
+      const key = contentKey(e);
+      if (contents.has(key)) continue;
+      contents.add(key);
+      const previous = kept.filter(k => at(k) < at(e)).pop();
+      const [anchors, anchor] = previous ? [after, previous] : [before, first];
+      anchors.set(anchor, [...(anchors.get(anchor) ?? []), e]);
+    }
+  });
+  return segment.flatMap(e => [...(before.get(e) ?? []), e, ...(after.get(e) ?? [])]);
+}
+
 /** Adds results of parallel tool calls that are off the chain, behind the message that made the calls */
 function withMissingResults(segment: any[], resultEntries: Map<string, any>): any[] {
   const present = new Set(segment);
@@ -285,9 +321,13 @@ function pairTools(segment: SharedEntry[]): SharedEntry[] {
  */
 export function cleanTranscript(entries: any[], opts: {includeHistory: boolean; newUuid: () => string}): SharedEntry[] {
   const byUuid = indexByUuid(entries);
+  const position = new Map<any, number>(entries.map((e, i) => [e, i]));
   const resultEntries = new Map<string, any>();
+  const messageEntries = new Map<string, any[]>();
   for (const e of byUuid.values()) {
     if (!isChainMessage(e)) continue;
+    const id = e.type === "assistant" && e.message?.id;
+    if (id) messageEntries.set(id, [...(messageEntries.get(id) ?? []), e]);
     for (const block of blocksOf(e)) if (block?.type === "tool_result") resultEntries.set(block.tool_use_id, e);
   }
 
@@ -298,7 +338,8 @@ export function cleanTranscript(entries: any[], opts: {includeHistory: boolean; 
   while (chain) {
     const [root] = chain;
     seenRoots.add(root);
-    const segment = withMissingResults(contextOrder(chain, byUuid).filter(e => !e.isSidechain), resultEntries);
+    const inContext = contextOrder(chain, byUuid).filter(e => !e.isSidechain);
+    const segment = withMissingResults(withMissingCalls(inContext, messageEntries, position), resultEntries);
     segments.unshift(pairTools(copyList(segment, copyEntry, false)));
     chain = opts.includeHistory && isBoundary(root) ? chainBefore(root, entries, byUuid, seenRoots) : undefined;
   }
