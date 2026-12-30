@@ -6464,7 +6464,7 @@ function createPaneToolbar(leafId: number): HTMLElement {
     <button class="pane-action toolbar-btn" data-action="attach" title="Attach files or a clipboard image">+</button>
     <button class="pane-action toolbar-btn" data-action="voice" title="Toggle Claude voice mode (/voice)">🎤</button>
     <button class="pane-action toolbar-btn" data-action="commands" title="Slash commands and skills">/</button>
-    <button class="pane-action toolbar-btn" data-action="skillify" title="Skillify: turn this session's workflow into a reusable skill">✨</button>
+    <button class="pane-action toolbar-btn" data-action="skillify" title="Skillify: turn this session's workflow into a reusable skill">🧩</button>
     <button class="toolbar-chip" data-action="model" title="Model and effort"><span class="chip-main"></span><span class="chip-sub"></span></button>
     <button class="toolbar-chip" data-action="mode" title="Permission mode (Shift+Tab in the terminal)"><span class="chip-icon"></span><span class="chip-main"></span></button>`;
   bar.querySelectorAll<HTMLButtonElement>("button").forEach(btn => {
@@ -6905,7 +6905,7 @@ async function openCommandMenu(button: HTMLElement, leafId: number) {
   if (showToolbarMenu(button, menu)) search.focus();
 }
 
-// "✨" Skillify & Level 6 menu: pastes a prompt asking the coding agent to turn the session's workflow into a SKILL.md,
+// "🧩" Skillify & Level 6 menu: pastes a prompt asking the coding agent to turn the session's workflow into a SKILL.md,
 // or runs a Level 6 A/B raw baseline / wildcard test
 let pendingSplitForkFromLeaf: number | null = null;
 let pendingSplitForkOriginalSession: string | null = null;
