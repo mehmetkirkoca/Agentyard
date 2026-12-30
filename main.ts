@@ -2755,6 +2755,17 @@ function spawnClaudeCommandRunner() {
   });
 }
 
+// node-pty waits for every PTY child on exit. An editor opened from the app can inherit this PTY's
+// master, so the shell gets no hangup by itself: left alive, it hangs the quit and keeps the profile locked.
+function stopClaudeCommandRunner() {
+  try {
+    claudeCommandRunnerPty?.kill();
+  } catch (error) {
+    console.error("Error killing the claude command runner PTY:", error);
+  }
+  claudeCommandRunnerPty = null;
+}
+
 // Execute claude command in dedicated PTY
 async function execClaudeCommand(command: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -3079,6 +3090,8 @@ const createWindow = () => {
       }
     });
     mcpPollerPtyProcesses.clear();
+
+    stopClaudeCommandRunner();
   });
 };
 
@@ -3120,6 +3133,7 @@ app.whenReady().then(() => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
+      spawnClaudeCommandRunner();
     }
   });
 });
@@ -3128,7 +3142,10 @@ app.whenReady().then(() => {
 app.on("second-instance", () => {
   try {
     if (!mainWindow || mainWindow.isDestroyed()) {
-      if (app.isReady()) createWindow();
+      if (app.isReady()) {
+        createWindow();
+        spawnClaudeCommandRunner();
+      }
       return;
     }
     if (mainWindow.isMinimized()) mainWindow.restore();
