@@ -133,6 +133,8 @@ export function buildClaudeCommand(opts: {
   skipPermissions: boolean;
   mcpConfigPath?: string;
   settingsPath?: string;
+  /** Agentyard's own Claude plugin (installClaudePlugin) */
+  pluginDir?: string;
 }): string {
   const parts = ["claude"];
   if (opts.forkFrom) {
@@ -143,6 +145,7 @@ export function buildClaudeCommand(opts: {
   if (opts.skipPermissions) parts.push("--dangerously-skip-permissions");
   if (opts.mcpConfigPath) parts.push(`--mcp-config ${quotePath(opts.mcpConfigPath)}`);
   if (opts.settingsPath) parts.push(`--settings ${quotePath(opts.settingsPath)}`);
+  if (opts.pluginDir) parts.push(`--plugin-dir ${quotePath(opts.pluginDir)}`);
   return parts.join(" ");
 }
 

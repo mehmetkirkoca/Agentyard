@@ -1222,6 +1222,16 @@ body {
     font-size: 12px;
   }
 
+  .pane-toolbar .toolbar-advance {
+    width: auto;
+    padding: 0 5px;
+    white-space: nowrap;
+  }
+
+  .pane-toolbar .toolbar-btn.hidden {
+    display: none;
+  }
+
   .pane-toolbar .toolbar-btn[data-action="voice"] {
     font-size: 10px;
   }

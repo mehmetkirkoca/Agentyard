@@ -41,6 +41,11 @@ describe("buildClaudeCommand", () => {
       .toBe("claude --resume a --fork-session --session-id b --settings /s.json");
   });
 
+  it("loads Agentyard's plugin folder", () => {
+    expect(buildClaudeCommand({sessionUuid: "u", isNew: false, skipPermissions: false, settingsPath: "/s.json", pluginDir: "/home/a b/advance"}))
+      .toBe(`claude --resume u --settings /s.json --plugin-dir '/home/a b/advance'`);
+  });
+
   it("resume with settings", () => {
     expect(buildClaudeCommand({sessionUuid: "u", isNew: false, skipPermissions: false, settingsPath: "/s.json"}))
       .toBe("claude --resume u --settings /s.json");

@@ -446,6 +446,30 @@ async function checkNewSession(cdp, results, home) {
   results.check("session opens through the dialog and its PTY output reaches xterm", true, created.name);
   results.check("xterm draws rows", await cdp.evaluate(`document.querySelectorAll(".xterm-rows > div").length`) > 0);
 
+  // Advance: Claude starts with Agentyard's plugin; the toolbar buttons leave the request for it
+  const plugin = path.join(home, ".agentyard", "claude-plugin", "advance");
+  const startArgs = fs.readFileSync(path.join(home, STUB_ARGS_LOG), "utf8").split("STUB_START ").find(a => a.includes(created.sessionUuid)) ?? "";
+  results.check("Claude starts with --plugin-dir and the Advance plugin copied there", startArgs.includes(`--plugin-dir ${plugin}`)
+    && fs.existsSync(path.join(plugin, "hooks", "register.tsx")) && fs.existsSync(path.join(plugin, ".claude-plugin", "plugin.json")), startArgs.slice(0, 400));
+  const request = path.join(home, ".agentyard", "advance", created.id);
+  for (const [action, expected] of [["advance", "advance"], ["advance-undo", "undo"]]) {
+    const at = await waitFor(() => cdp.evaluate(`(() => {
+      const b = [...document.querySelectorAll('.pane-toolbar:not(.hidden) [data-action="${action}"]')].find(el => el.getBoundingClientRect().width > 0 && !el.disabled);
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return {x: r.x + r.width / 2, y: r.y + r.height / 2, text: b.textContent};
+    })()`), `the toolbar's ${action} button`, 10000).catch(() => null);
+    if (!at) {
+      results.check(`the toolbar's ${action} button is shown for a Claude session`, false);
+      continue;
+    }
+    await cdp.send("Input.dispatchMouseEvent", {type: "mousePressed", x: at.x, y: at.y, button: "left", clickCount: 1});
+    await cdp.send("Input.dispatchMouseEvent", {type: "mouseReleased", x: at.x, y: at.y, button: "left", clickCount: 1});
+    const written = await waitFor(() => { try { return fs.readFileSync(request, "utf8") === expected; } catch { return false; } }, `the ${expected} request`, 5000).catch(() => false);
+    results.check(`the toolbar's ${at.text} button leaves "${expected}" for the session's Advance plugin`, !!written && (fs.statSync(request).mode & 0o777) === 0o600);
+    fs.rmSync(request, {force: true});
+  }
+
   const pos = await waitFor(() => boundsOfTerminal(cdp, marker), "the new session's visible terminal");
   const log = () => { try { return fs.readFileSync(path.join(home, STUB_LOG), "utf8"); } catch { return ""; } };
 

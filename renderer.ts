@@ -6465,6 +6465,8 @@ function createPaneToolbar(leafId: number): HTMLElement {
     <button class="pane-action toolbar-btn" data-action="voice" title="Toggle Claude voice mode (/voice)">🎤</button>
     <button class="pane-action toolbar-btn" data-action="commands" title="Slash commands and skills">/</button>
     <button class="pane-action toolbar-btn" data-action="skillify" title="Skillify: turn this session's workflow into a reusable skill">🧩</button>
+    <button class="pane-action toolbar-btn toolbar-advance" data-action="advance" title="Advance: improve the prompt you are writing, without sending it">✨ Advance</button>
+    <button class="pane-action toolbar-btn" data-action="advance-undo" title="Undo Advance: put back the prompt you wrote">↶</button>
     <button class="toolbar-chip" data-action="model" title="Model and effort"><span class="chip-main"></span><span class="chip-sub"></span></button>
     <button class="toolbar-chip" data-action="mode" title="Permission mode (Shift+Tab in the terminal)"><span class="chip-icon"></span><span class="chip-main"></span></button>`;
   bar.querySelectorAll<HTMLButtonElement>("button").forEach(btn => {
@@ -6477,11 +6479,25 @@ function createPaneToolbar(leafId: number): HTMLElement {
       else if (action === "voice") void toggleVoiceMode(leafId);
       else if (action === "commands") void openCommandMenu(btn, leafId);
       else if (action === "skillify") openSkillifyMenu(btn, leafId);
+      else if (action === "advance") void advancePrompt(leafId, "advance");
+      else if (action === "advance-undo") void advancePrompt(leafId, "undo");
       else if (action === "model") openModelMenu(btn, leafId);
       else if (action === "mode") openModeMenu(btn, leafId);
     });
   });
   return bar;
+}
+
+// The Advance plugin in the session's Claude picks the request up and changes the prompt box itself
+async function advancePrompt(leafId: number, request: "advance" | "undo") {
+  const session = paneClaudeSession(leafId);
+  if (session?.config.codingAgent !== "claude") return;
+  try {
+    await window.agentyard.invoke("advance-request", session.id, request);
+  } catch (error) {
+    showToast(`Advance failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+  session.terminal?.focus();
 }
 
 function renderPaneToolbar(pane: HTMLElement, leafId: number, shown: boolean) {
@@ -6493,6 +6509,10 @@ function renderPaneToolbar(pane: HTMLElement, leafId: number, shown: boolean) {
 
   const isGemini = session?.config.codingAgent === "gemini";
   const isAgy = session?.config.codingAgent === "antigravity";
+  // Only Claude sessions load the Advance plugin
+  for (const action of ["advance", "advance-undo"]) {
+    (bar.querySelector(`[data-action="${action}"]`) as HTMLElement).classList.toggle("hidden", !!session && session.config.codingAgent !== "claude");
+  }
   const modelChip = bar.querySelector('[data-action="model"]') as HTMLElement;
   const modeChip = bar.querySelector('[data-action="mode"]') as HTMLElement;
   const info = session ? sessionModels.get(session.id) : undefined;

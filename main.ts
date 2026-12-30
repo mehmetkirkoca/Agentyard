@@ -35,6 +35,7 @@ import {assertNoteContent, assertNoteId, createNote, deleteNote, parseStoredNote
 import {deleteCentralSkill, listCentralSkills, saveCentralSkill, toggleProjectSkillLink} from "./skills-store";
 import {createConcept, deleteConcept, ensureLearnDir, INSTRUCTIONS_FILE, learnSignature, listLearn, readLearnFile, saveLearnFile} from "./learn-store";
 import {ASSISTANT_INSTRUCTIONS, assistantShellArgs, buildAssistantCommand, buildContextMessage, LearnContext, localDateStamp, ptySize, resolveLearnContext, toSingleLine} from "./learn-assistant";
+import {installClaudePlugin} from "./claude-plugin";
 import {JOBS_SKILL, linkSessionToJob} from "./jobs-link";
 import {importShare} from "./share-import";
 import {packShare, readShare, SharePackage, ShareSource, unpackShare} from "./share-package";
@@ -924,6 +925,7 @@ function spawnSessionPty(
               skipPermissions: !!config.skipPermissions,
               mcpConfigPath,
               settingsPath,
+              pluginDir: claudePluginDir(),
             });
             ptyProcess.write(claudeCmd + "\r");
             prefillPending = !!prefill;
@@ -1720,6 +1722,32 @@ trustedIpc.handle("get-agy-models", (): Promise<AgyModelFamily[]> => {
     });
   });
   return agyModelsCache;
+});
+
+// The Advance button's plugin, copied out of the app once per start; without it Claude starts as before
+let claudePlugin: string | null | undefined;
+function claudePluginDir(): string | undefined {
+  if (claudePlugin === undefined) {
+    const from = path.join(app.getAppPath(), "claude-plugin", "advance");
+    const to = path.join(appHome(), "claude-plugin", "advance");
+    try {
+      claudePlugin = installClaudePlugin(from, to);
+    } catch (error) {
+      console.error(`Copying Agentyard's Claude plugin from ${from} to ${to} failed:`, error);
+      claudePlugin = null;
+    }
+  }
+  return claudePlugin ?? undefined;
+}
+
+// The toolbar's Advance and ↶: a request file the session's Advance plugin polls for and removes
+trustedIpc.handle("advance-request", (_event, sessionId: unknown, request: unknown) => {
+  if (request !== "advance" && request !== "undo") throw new Error("Unknown Advance request");
+  const session = getPersistedSessions().find(s => s.id === sessionId);
+  if (!session || !/^[\w-]+$/.test(session.id)) throw new Error("The session was not found");
+  const dir = path.join(appHome(), "advance");
+  fs.mkdirSync(dir, {recursive: true});
+  writePrivateFile(path.join(dir, session.id), request);
 });
 
 // The agentyard-status plugin carries agy's hooks; set up once per app start, never re-enabled

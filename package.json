@@ -63,6 +63,7 @@
     "files": [
       "dist/**/*",
       "index.html",
+      "claude-plugin/**/*",
       "node_modules/**/*"
     ],
     "publish": [

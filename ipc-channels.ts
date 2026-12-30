@@ -5,6 +5,7 @@
 // Request/response channels (ipcMain.handle <-> ipcRenderer.invoke)
 export const INVOKE_CHANNELS: readonly string[] = [
   "add-mcp-server",
+  "advance-request",
   "agy-plugin-status",
   "apply-session-to-project",
   "clipboard-read-text",
